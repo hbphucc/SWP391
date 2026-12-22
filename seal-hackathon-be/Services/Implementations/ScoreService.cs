@@ -275,6 +275,9 @@ namespace SEAL.NET.Services.Implementations
 
                 if (!isAssigned)
                     return ServiceResult.Forbidden();
+
+                if (await ConflictOfInterest.MentorsTeamAsync(_context, judgeId, submission.TeamId))
+                    return ServiceResult.BadRequest("You mentor this team, so you cannot also score it.");
             }
 
             // Check if already locked

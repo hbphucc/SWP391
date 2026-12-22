@@ -6,6 +6,7 @@ using SEAL.NET.Models.Entities;
 using SEAL.NET.Models.Enums;
 using SEAL.NET.Services.Common;
 using SEAL.NET.Services.Interfaces;
+using System.Data;
 
 namespace SEAL.NET.Services.Implementations
 {
@@ -819,41 +820,84 @@ namespace SEAL.NET.Services.Implementations
 
         public async Task<ServiceResult> AddMemberAsync(Guid currentUserId, Guid teamId, AddTeamMemberRequest request)
         {
+            // Two requests can both see a free seat before either one saves, which used
+            // to leave a team with six members. Serializable isolation makes PostgreSQL
+            // reject one of them; the execution strategy then runs it again, and the
+            // second time the size check sees the new member. This only protects against
+            // other serializable transactions, so AcceptInvitationAsync uses the same level.
+            var strategy = _context.Database.CreateExecutionStrategy();
+            var teamName = string.Empty;
+
+            try
+            {
+                var failure = await strategy.ExecuteAsync(async () =>
+                {
+                    // A second run must not reuse entities loaded by the first one.
+                    _context.ChangeTracker.Clear();
+                    await using var transaction =
+                        await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+
+                    var (error, team) = await TryAddMemberAsync(currentUserId, teamId, request.UserId);
+                    if (error != null)
+                        return error;
+
+                    await _context.SaveChangesAsync();
+                    await transaction.CommitAsync();
+                    teamName = team!.TeamName;
+                    return null;
+                });
+
+                if (failure != null)
+                    return failure;
+            }
+            catch (Exception ex) when (PostgresErrors.IsSerializationFailure(ex))
+            {
+                _logger.LogWarning(ex, "Adding a member to team {TeamId} kept clashing with other requests.", teamId);
+                return ServiceResult.Conflict("Concurrent update", "Could not complete the request due to a concurrent change. Please try again.");
+            }
+
+            // Sent after the commit, so a rolled-back attempt never notifies anyone.
+            await _notificationService.CreateAsync(
+                request.UserId,
+                "Added to team",
+                $"You were added to team {teamName}.",
+                "team");
+
+            return ServiceResult.OkMessage("Member added successfully.");
+        }
+
+        /// <summary>Checks the rules and stages the new member. The caller saves and commits.</summary>
+        private async Task<(ServiceResult? Error, Team? Team)> TryAddMemberAsync(
+            Guid currentUserId, Guid teamId, Guid userId)
+        {
             var team = await _context.Teams
                 .Include(t => t.Members)
                 .Include(t => t.Category)
                 .FirstOrDefaultAsync(t => t.TeamId == teamId);
 
             if (team == null)
-                return ServiceResult.NotFound("Team not found.");
+                return (ServiceResult.NotFound("Team not found."), null);
 
             var registrationValidation = await ValidateRegistrationOpenAsync(team.CategoryId);
             if (registrationValidation != null)
-                return registrationValidation;
+                return (registrationValidation, null);
 
-            var user = await _userManager.FindByIdAsync(request.UserId.ToString());
+            var user = await _userManager.FindByIdAsync(userId.ToString());
             if (user == null)
-                return ServiceResult.NotFound("User not found.");
+                return (ServiceResult.NotFound("User not found."), null);
 
             var validationResult = await ValidateCanAddMemberAsync(team, currentUserId, user);
             if (validationResult != null)
-                return validationResult;
+                return (validationResult, null);
 
             _context.TeamMembers.Add(new TeamMember
             {
                 TeamId = team.TeamId,
-                UserId = request.UserId,
+                UserId = userId,
                 Role = "Member"
             });
 
-            await _context.SaveChangesAsync();
-            await _notificationService.CreateAsync(
-                user.Id,
-                "Added to team",
-                $"You were added to team {team.TeamName}.",
-                "team");
-
-            return ServiceResult.OkMessage("Member added successfully.");
+            return (null, team);
         }
 
         public async Task<ServiceResult> RemoveMemberAsync(Guid currentUserId, Guid teamId, Guid userId)

@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
 using SEAL.NET.Data;
 using SEAL.NET.DTOs.Team;
 using SEAL.NET.Models.Entities;
@@ -434,7 +433,7 @@ namespace SEAL.NET.Services.Implementations
                 {
                     return await AcceptInvitationCoreAsync(currentUserId, id);
                 }
-                catch (DbUpdateException ex) when (IsSerializationFailure(ex) && attempt < maxAttempts)
+                catch (DbUpdateException ex) when (PostgresErrors.IsSerializationFailure(ex) && attempt < maxAttempts)
                 {
                     _logger.LogWarning(ex,
                         "Serialization conflict accepting invitation {InvitationId} for user {UserId} (attempt {Attempt}/{MaxAttempts}); retrying.",
@@ -445,7 +444,7 @@ namespace SEAL.NET.Services.Implementations
                     foreach (var entry in _context.ChangeTracker.Entries().ToList())
                         entry.State = EntityState.Detached;
                 }
-                catch (DbUpdateException ex) when (IsSerializationFailure(ex))
+                catch (DbUpdateException ex) when (PostgresErrors.IsSerializationFailure(ex))
                 {
                     _logger.LogWarning(ex,
                         "Serialization conflict accepting invitation {InvitationId} for user {UserId} persisted after {MaxAttempts} attempts; returning conflict.",
@@ -456,18 +455,6 @@ namespace SEAL.NET.Services.Implementations
 
             // Unreachable: the loop returns or throws on the final attempt.
             return ServiceResult.Conflict("Concurrent update", "Could not complete the request due to a concurrent change. Please try again.");
-        }
-
-        private static bool IsSerializationFailure(DbUpdateException ex)
-        {
-            // PostgreSQL SQLSTATE 40001 = serialization_failure (also matches
-            // deadlock_detected 40P01 under some configurations).
-            for (Exception? inner = ex; inner != null; inner = inner.InnerException)
-            {
-                if (inner is PostgresException pg && (pg.SqlState == "40001" || pg.SqlState == "40P01"))
-                    return true;
-            }
-            return false;
         }
 
         private async Task<ServiceResult> AcceptInvitationCoreAsync(Guid currentUserId, Guid id)
