@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Zap, Mail, Phone, MapPin, ShieldCheck } from "lucide-react";
+import { Zap, ShieldCheck } from "lucide-react";
 import styles from "./LandingPage.module.css";
 
 export default function LandingFooter() {
@@ -22,13 +22,6 @@ export default function LandingFooter() {
           <p className={styles.footerIntro}>
             Connect students, teams, mentors, judges, and organizers in one modern competition platform.
           </p>
-
-          <div className={styles.footerContactList}>
-            <a href="mailto:admin@seal.com"><Mail size={16} /> admin@seal.com</a>
-            <a href="mailto:foxmiinaaa@gmail.com"><Mail size={16} /> foxmiinaaa@gmail.com</a>
-            <a href="tel:0395105358"><Phone size={16} /> 0395105358</a>
-            <span><MapPin size={16} /> SEAL Hackathon Hub</span>
-          </div>
         </div>
 
         <div className={styles.footerColumn}>
@@ -45,13 +38,6 @@ export default function LandingFooter() {
           <span>Submit project work</span>
           <span>Follow rankings</span>
           <span>Join active rounds</span>
-        </div>
-
-        <div className={styles.footerColumn}>
-          <h3>Support</h3>
-          <a href="mailto:admin@seal.com">Admin Support</a>
-          <a href="mailto:foxmiinaaa@gmail.com">Technical Contact</a>
-          <a href="tel:0395105358">Call Organizer</a>
           <span><ShieldCheck size={14} /> Fair judging policy</span>
         </div>
       </div>

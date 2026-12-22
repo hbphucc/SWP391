@@ -1001,7 +1001,7 @@
 
 .footerGrid {
   display: grid;
-  grid-template-columns: minmax(280px, 1.25fr) repeat(3, minmax(160px, 0.75fr));
+  grid-template-columns: minmax(280px, 1.25fr) repeat(2, minmax(160px, 0.75fr));
   gap: 2.5rem;
 }
 
@@ -1035,15 +1035,6 @@
   line-height: 1.6;
 }
 
-.footerContactList {
-  display: flex;
-  flex-direction: column;
-  gap: 0.8rem;
-  font-size: 0.9rem;
-}
-
-.footerContactList a,
-.footerContactList span,
 .footerColumn a,
 .footerColumn span {
   display: inline-flex;
@@ -1053,7 +1044,6 @@
   transition: color var(--transition-fast);
 }
 
-.footerContactList a:hover,
 .footerColumn a:hover {
   color: var(--color-primary-2);
 }
