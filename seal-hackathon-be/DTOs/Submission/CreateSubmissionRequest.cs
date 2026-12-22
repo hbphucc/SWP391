@@ -11,12 +11,15 @@ namespace SEAL.NET.DTOs.Submission
         public Guid RoundId { get; set; }
 
         [Url]
+        [MaxLength(500)]
         public string? RepositoryUrl { get; set; }
 
         [Url]
+        [MaxLength(500)]
         public string? DemoUrl { get; set; }
 
         [Url]
+        [MaxLength(500)]
         public string? SlideUrl { get; set; }
     }
 }

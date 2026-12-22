@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations;
 
 namespace SEAL.NET.DTOs.Team
 {
     public class CreateInvitationRequest
     {
         public Guid? InviteeUserId { get; set; }
+        [MaxLength(256)]
         public string? StudentCodeOrEmail { get; set; }
+        [MaxLength(500)]
         public string? Message { get; set; }
     }
 
@@ -19,7 +22,6 @@ namespace SEAL.NET.DTOs.Team
         public string InviterUserName { get; set; } = string.Empty;
         public Guid InviteeUserId { get; set; }
         public string InviteeUserName { get; set; } = string.Empty;
-        public string InviteeUserEmail { get; set; } = string.Empty;
         public string Status { get; set; } = string.Empty;
         public string? Message { get; set; }
         public DateTime CreatedAt { get; set; }
@@ -30,24 +32,21 @@ namespace SEAL.NET.DTOs.Team
     {
         public Guid Id { get; set; }
         public string Name { get; set; } = string.Empty;
-        public string Email { get; set; } = string.Empty;
         public string? StudentCode { get; set; }
         public string? SchoolName { get; set; }
         public string StudentType { get; set; } = string.Empty;
-        public string Role { get; set; } = string.Empty;
+        /// <summary>From the user's own profile; null when they have not filled it in.</summary>
+        public string? Role { get; set; }
         public List<string> Skills { get; set; } = [];
-        public int Xp { get; set; }
     }
 
     public class MatchmakingSuggestionDto
     {
         public Guid Id { get; set; }
         public string Name { get; set; } = string.Empty;
-        public string Email { get; set; } = string.Empty;
-        public string Role { get; set; } = string.Empty;
+        /// <summary>From the user's own profile; null when they have not filled it in.</summary>
+        public string? Role { get; set; }
         public List<string> Skills { get; set; } = [];
-        public int Xp { get; set; }
-        public int MatchPercentage { get; set; }
         public List<string> MatchReasons { get; set; } = [];
     }
 

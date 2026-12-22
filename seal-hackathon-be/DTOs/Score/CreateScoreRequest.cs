@@ -13,6 +13,7 @@ namespace SEAL.NET.DTOs.Score
         [Range(0, 100)]
         public decimal ScoreValue { get; set; }
 
+        [MaxLength(2000)]
         public string? Comment { get; set; }
     }
 }

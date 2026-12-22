@@ -1,5 +1,6 @@
-import { Search, Filter, UserPlus, GraduationCap, Zap, Clock } from "lucide-react";
+import { Search, Filter, UserPlus, GraduationCap, Clock } from "lucide-react";
 import { Spin, Empty } from "antd";
+import { DEVELOPER_ROLES } from "@/lib/developerProfile";
 import type { TeamData, UserData, FreeAgentOrSuggestion, RecruitingTeam } from "./useMatchmakingData";
 
 interface SuggestionsTabProps {
@@ -32,7 +33,7 @@ export default function SuggestionsTab({
               <Search size={16} style={{ color: "var(--color-text-3)" }} />
               <input
                 className="search-input"
-                placeholder="Search by skill or name (e.g. React, Designer)..."
+                placeholder="Search by skill or name (e.g. React, Python)..."
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
               />
@@ -47,12 +48,9 @@ export default function SuggestionsTab({
                 onChange={e => setSkillFilter(e.target.value)}
               >
                 <option value="">All roles</option>
-                <option value="Frontend Developer">Frontend Developer</option>
-                <option value="Backend Developer">Backend Developer</option>
-                <option value="UI/UX Designer">UI/UX Designer</option>
-                <option value="AI Engineer">AI Engineer</option>
-                <option value="Web3 Developer">Web3 Developer</option>
-                <option value="Fullstack Developer">Fullstack Developer</option>
+                {DEVELOPER_ROLES.map((role) => (
+                  <option key={role} value={role}>{role}</option>
+                ))}
               </select>
             </div>
           </div>
@@ -78,26 +76,23 @@ export default function SuggestionsTab({
                     </div>
                     <div>
                       <h3 style={{ margin: "0 0 0.2rem 0", fontSize: "1.1rem" }}>{user.name}</h3>
-                      <div style={{ display: "flex", alignItems: "center", gap: "0.3rem", color: "var(--color-text-3)", fontSize: "0.8rem" }}>
-                        <GraduationCap size={12} /> XP: {user.xp}
-                      </div>
+                      {user.schoolName && (
+                        <div style={{ display: "flex", alignItems: "center", gap: "0.3rem", color: "var(--color-text-3)", fontSize: "0.8rem" }}>
+                          <GraduationCap size={12} /> {user.schoolName}
+                        </div>
+                      )}
                     </div>
                   </div>
-                  {user.matchPercentage !== undefined && (
-                    <div className="badge badge-success" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                      <Zap size={12} /> {user.matchPercentage}% Match
-                    </div>
-                  )}
                 </div>
 
                 <div style={{ flex: 1, marginTop: '0.5rem' }}>
                   <div style={{ fontSize: "0.9rem", color: "var(--color-text-1)", marginBottom: "0.5rem", fontWeight: 600 }}>
-                    Role: <span style={{ fontWeight: 400, color: 'var(--color-text-2)' }}>{user.role}</span>
+                    Role: <span style={{ fontWeight: 400, color: 'var(--color-text-2)' }}>{user.role ?? "Not specified"}</span>
                   </div>
 
                   {user.matchReasons && user.matchReasons.length > 0 && (
                     <div style={{ fontSize: "0.8rem", color: "var(--color-amber)", marginBottom: "1rem" }}>
-                      Match reasons: {user.matchReasons.join(", ")}
+                      {user.matchReasons.join(" · ")}
                     </div>
                   )}
 

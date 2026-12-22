@@ -1,15 +1,10 @@
 import { UserPlus } from "lucide-react";
-
-interface MemberSuggestion {
-  email: string;
-  fullName: string;
-  studentCode: string;
-}
+import type { MemberSuggestion } from "./teamTypes";
 
 interface AddMemberPanelProps {
   memberCodeToAdd: string;
   onMemberInputChange: (val: string) => void;
-  onSelectSuggestion: (email: string, e: React.MouseEvent) => void;
+  onSelectSuggestion: (user: MemberSuggestion, e: React.MouseEvent) => void;
   memberSuggestions: MemberSuggestion[];
   showMemberSuggestions: boolean;
   submitting: boolean;
@@ -41,9 +36,9 @@ export default function AddMemberPanel({
               <ul className="suggestions-list">
                 {memberSuggestions.map((user) => (
                   <li
-                    key={user.email}
+                    key={user.id}
                     className="suggestion-item"
-                    onMouseDown={(e) => onSelectSuggestion(user.email, e)}
+                    onMouseDown={(e) => onSelectSuggestion(user, e)}
                     style={{ display: "flex", alignItems: "center", gap: "0.75rem", padding: "0.75rem 1rem", cursor: "pointer", borderBottom: "1px solid var(--color-border-2)" }}
                   >
                     <div className="avatar-placeholder" style={{ width: 32, height: 32, fontSize: "0.8rem", flexShrink: 0, background: "rgba(99,102,241,0.1)", color: "var(--color-primary)" }}>
@@ -51,7 +46,7 @@ export default function AddMemberPanel({
                     </div>
                     <div style={{ display: "flex", flexDirection: "column" }}>
                       <span style={{ fontWeight: 500, fontSize: "0.95rem" }}>{user.fullName} {user.studentCode ? `(${user.studentCode})` : ""}</span>
-                      <span style={{ fontSize: "0.8rem", color: "var(--color-text-3)" }}>{user.email}</span>
+                      <span style={{ fontSize: "0.8rem", color: "var(--color-text-3)" }}>{user.schoolName}</span>
                     </div>
                   </li>
                 ))}

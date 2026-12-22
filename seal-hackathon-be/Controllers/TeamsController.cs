@@ -130,6 +130,6 @@ namespace SEAL.NET.Controllers
         [HttpGet("members/search")]
         [Authorize(Roles = "Member,TeamLeader")]
         public async Task<IActionResult> SearchMembers([FromQuery] string query, [FromQuery] Guid categoryId)
-            => ToActionResult(await _teamService.SearchMemberEmailsAsync(GetCurrentUserId(), query, categoryId));
+            => ToActionResult(await _teamService.SearchMembersAsync(GetCurrentUserId(), query, categoryId));
     }
 }

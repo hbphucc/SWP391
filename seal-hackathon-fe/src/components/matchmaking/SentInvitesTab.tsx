@@ -39,9 +39,11 @@ export default function SentInvitesTab({ myTeam, currentUser, loadingSent, sentI
               <span style={{ fontWeight: 700, fontSize: "1rem" }}>
                 {myTeam ? invite.inviteeUserName : `Team: ${invite.teamName}`}
               </span>
-              <span style={{ fontSize: "0.82rem", color: "var(--color-text-3)" }}>
-                {myTeam ? `(${invite.inviteeUserEmail})` : `(Leader: ${invite.inviteeUserName})`}
-              </span>
+              {!myTeam && (
+                <span style={{ fontSize: "0.82rem", color: "var(--color-text-3)" }}>
+                  (Leader: {invite.inviteeUserName})
+                </span>
+              )}
               {getStatusTag(invite.status)}
             </div>
             {invite.message && (

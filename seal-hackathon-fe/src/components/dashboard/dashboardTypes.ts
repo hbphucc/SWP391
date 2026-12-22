@@ -38,7 +38,6 @@ export type InvitationResponse = {
   inviterUserName: string;
   inviteeUserId: string;
   inviteeUserName: string;
-  inviteeUserEmail: string;
   status: string;
   message?: string;
   createdAt: string;

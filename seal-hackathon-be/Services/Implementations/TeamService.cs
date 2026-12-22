@@ -1394,7 +1394,7 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.OkMessage("Join request sent successfully.");
         }
 
-        public async Task<ServiceResult> SearchMemberEmailsAsync(Guid currentUserId, string query, Guid categoryId)
+        public async Task<ServiceResult> SearchMembersAsync(Guid currentUserId, string query, Guid categoryId)
         {
             if (string.IsNullOrWhiteSpace(query))
             {
@@ -1435,15 +1435,21 @@ namespace SEAL.NET.Services.Implementations
                             u.Id != currentUserId &&
                             !userIdsAlreadyJoined.Contains(u.Id) &&
                             (
-                                (u.Email != null && u.Email.ToLower().Contains(queryLower)) ||
+                                // Whole address only: a partial match would let
+                                // anyone list other people's emails letter by letter.
+                                (u.Email != null && u.Email.ToLower() == queryLower) ||
                                 (u.StudentCode != null && u.StudentCode.ToLower().Contains(queryLower)) ||
-                                (u.FullName != null && u.FullName.ToLower().Contains(queryLower))
+                                // Invitations go out by student code or email,
+                                // so a name alone only finds people with a code.
+                                (u.StudentCode != null && u.FullName.ToLower().Contains(queryLower))
                             ))
+                .OrderBy(u => u.FullName)
                 .Select(u => new
                 {
-                    Email = u.Email,
-                    FullName = u.FullName,
-                    StudentCode = u.StudentCode
+                    u.Id,
+                    u.FullName,
+                    u.StudentCode,
+                    u.SchoolName
                 })
                 .Take(10)
                 .ToListAsync();

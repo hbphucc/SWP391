@@ -50,13 +50,13 @@ public sealed class Competition
     }
 
     /// <summary>Adds a team whose leader counts as one of its <paramref name="memberCount"/> members.</summary>
-    public Team AddTeam(string name = "Team", int memberCount = 1)
+    public Team AddTeam(string name = "Team", int memberCount = 1, ApplicationUser? leader = null)
     {
         var team = new Team
         {
             TeamName = $"{name}-{Guid.NewGuid():N}",
             CategoryId = Category.CategoryId,
-            LeaderId = AddUser().Id
+            LeaderId = (leader ?? AddUser()).Id
         };
         _db.Add(team);
         _db.Add(new TeamMember { TeamId = team.TeamId, UserId = team.LeaderId, Role = "Leader" });

@@ -6,7 +6,7 @@ namespace SEAL.NET.DTOs.Event
     public class UpdateEventRequest
     {
         [Required]
-        [MaxLength(200)]
+        [MaxLength(150)]
         public string EventName { get; set; } = string.Empty;
 
         [MaxLength(1000)]

@@ -7,6 +7,7 @@ namespace SEAL.NET.DTOs.Category
         [Required, MaxLength(100)]
         public string CategoryName { get; set; } = string.Empty;
 
+        [MaxLength(1000)]
         public string? Description { get; set; }
     }
 }

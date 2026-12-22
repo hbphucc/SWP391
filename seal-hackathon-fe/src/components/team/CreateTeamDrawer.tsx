@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { App, Drawer } from "antd";
 import { Plus, Trash2, UserPlus, Users } from "lucide-react";
 import { ApiError, apiRequest } from "@/lib/api";
+import type { MemberSuggestion } from "./teamTypes";
 
 type CreateTeamCategoryOption = {
   categoryId: string;
@@ -30,7 +31,7 @@ export default function CreateTeamDrawer({ open, onClose, onSuccess, categories 
   const [submitting, setSubmitting] = useState(false);
 
   const [activeSuggestionIndex, setActiveSuggestionIndex] = useState<number | null>(null);
-  const [suggestions, setSuggestions] = useState<{email: string, fullName: string, studentCode: string}[]>([]);
+  const [suggestions, setSuggestions] = useState<MemberSuggestion[]>([]);
 
   useEffect(() => {
     const handleOutsideClick = () => {
@@ -50,7 +51,7 @@ export default function CreateTeamDrawer({ open, onClose, onSuccess, categories 
     }
     setActiveSuggestionIndex(index);
     try {
-      const res = await apiRequest<{email: string, fullName: string, studentCode: string}[]>(
+      const res = await apiRequest<MemberSuggestion[]>(
         `/teams/members/search?query=${encodeURIComponent(val)}&categoryId=${effectiveCategoryId}`
       );
       setSuggestions(res);
@@ -59,10 +60,11 @@ export default function CreateTeamDrawer({ open, onClose, onSuccess, categories 
     }
   };
 
-  const selectSuggestion = (index: number, email: string, e: React.MouseEvent) => {
+  const selectSuggestion = (index: number, user: MemberSuggestion, e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
-    setMemberAt(index, email);
+    // No student code means the full email was typed to find them, so keep it.
+    if (user.studentCode) setMemberAt(index, user.studentCode);
     setSuggestions([]);
     setActiveSuggestionIndex(null);
   };
@@ -237,9 +239,9 @@ export default function CreateTeamDrawer({ open, onClose, onSuccess, categories 
                     <ul className="suggestions-list">
                       {suggestions.map((user) => (
                         <li
-                          key={user.email}
+                          key={user.id}
                           className="suggestion-item"
-                          onMouseDown={(e) => selectSuggestion(index, user.email, e)}
+                          onMouseDown={(e) => selectSuggestion(index, user, e)}
                           style={{ display: "flex", alignItems: "center", gap: "0.75rem", padding: "0.75rem 1rem", cursor: "pointer", borderBottom: "1px solid var(--color-border-2)" }}
                         >
                           <div className="avatar-placeholder" style={{ width: 32, height: 32, fontSize: "0.8rem", flexShrink: 0, background: "rgba(99,102,241,0.1)", color: "var(--color-primary)" }}>
@@ -247,7 +249,7 @@ export default function CreateTeamDrawer({ open, onClose, onSuccess, categories 
                           </div>
                           <div style={{ display: "flex", flexDirection: "column", textAlign: "left" }}>
                             <span style={{ fontWeight: 500, fontSize: "0.95rem", color: "var(--color-text-1)" }}>{user.fullName} {user.studentCode ? `(${user.studentCode})` : ""}</span>
-                            <span style={{ fontSize: "0.8rem", color: "var(--color-text-3)" }}>{user.email}</span>
+                            <span style={{ fontSize: "0.8rem", color: "var(--color-text-3)" }}>{user.schoolName}</span>
                           </div>
                         </li>
                       ))}

@@ -28,11 +28,11 @@ const defaultMessages: MessageType[] = [
   {
     id: 1,
     sender: "bot",
-    text: 'Hi! I am the SEAL virtual assistant. Ask me about registration, rules, prizes, teams, or mentors.',
+    text: 'Hi! This is the SEAL help guide. Ask me about registration, rules, prizes, teams, or mentors.',
   },
 ];
 
-export default function AIChatbot() {
+export default function HelpAssistant() {
   const router = useRouter();
   const { user } = useAuth();
   const isLoggedIn = user !== null;
@@ -182,7 +182,7 @@ export default function AIChatbot() {
             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
               <Avatar icon={<RobotOutlined />} style={{ backgroundColor: "#3b82f6" }} />
               <div>
-                <div style={{ fontWeight: "bold", fontSize: 15 }}>SEAL AI Assistant</div>
+                <div style={{ fontWeight: "bold", fontSize: 15 }}>SEAL Help</div>
                 <div style={{ fontSize: 11, color: "var(--color-text-2)" }}>FAQ guide</div>
               </div>
             </div>

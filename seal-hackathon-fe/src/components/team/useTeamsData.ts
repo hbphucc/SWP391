@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
 import { apiRequest, fetchCurrentUser } from "@/lib/api";
-import type { EventDto, InvitationResponse, TeamDto, TeamMember } from "./teamTypes";
+import type { EventDto, InvitationResponse, MemberSuggestion, TeamDto, TeamMember } from "./teamTypes";
 
 export function useTeamsData() {
   const { message, modal } = App.useApp();
@@ -74,7 +74,7 @@ export function useTeamsData() {
   const [kickModalOpen, setKickModalOpen] = useState(false);
   const [memberToKick, setMemberToKick] = useState<TeamMember | null>(null);
   const [kickReason, setKickReason] = useState("");
-  const [memberSuggestions, setMemberSuggestions] = useState<{email: string, fullName: string, studentCode: string}[]>([]);
+  const [memberSuggestions, setMemberSuggestions] = useState<MemberSuggestion[]>([]);
   const [showMemberSuggestions, setShowMemberSuggestions] = useState(false);
 
   useEffect(() => {
@@ -95,7 +95,7 @@ export function useTeamsData() {
     }
     setShowMemberSuggestions(true);
     try {
-      const res = await apiRequest<{email: string, fullName: string, studentCode: string}[]>(
+      const res = await apiRequest<MemberSuggestion[]>(
         `/teams/members/search?query=${encodeURIComponent(val)}&categoryId=${myTeam.category.categoryId}`
       );
       setMemberSuggestions(res);
@@ -104,10 +104,11 @@ export function useTeamsData() {
     }
   };
 
-  const selectMemberSuggestion = (email: string, e: React.MouseEvent) => {
+  const selectMemberSuggestion = (user: MemberSuggestion, e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
-    setMemberCodeToAdd(email);
+    // No student code means the full email was typed to find them, so keep it.
+    if (user.studentCode) setMemberCodeToAdd(user.studentCode);
     setMemberSuggestions([]);
     setShowMemberSuggestions(false);
   };

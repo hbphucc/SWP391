@@ -4,7 +4,7 @@ import { Inter, Outfit } from "next/font/google";
 import ThemeProvider from "../components/ThemeProvider";
 import AuthProvider from "../components/AuthProvider";
 import QueryProvider from "../components/QueryProvider";
-import AIChatbotWrapper from "../components/AIChatbotWrapper";
+import HelpAssistantWrapper from "../components/HelpAssistantWrapper";
 import FloatingThemeToggle from "../components/FloatingThemeToggle";
 import TranslateDomGuard from "../components/TranslateDomGuard";
 import "./globals.css";
@@ -72,7 +72,7 @@ export default function RootLayout({
             <AuthProvider>
               {children}
               <FloatingThemeToggle />
-              <AIChatbotWrapper />
+              <HelpAssistantWrapper />
             </AuthProvider>
           </ThemeProvider>
         </QueryProvider>

@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using SEAL.NET.Models.Enums;
 
 namespace SEAL.NET.DTOs.RoundStaff
@@ -6,6 +7,7 @@ namespace SEAL.NET.DTOs.RoundStaff
     {
         public Guid UserId { get; set; }
         public Guid RoundId { get; set; }
+        [EnumDataType(typeof(RoundStaffRole))]
         public RoundStaffRole Role { get; set; }
     }
 

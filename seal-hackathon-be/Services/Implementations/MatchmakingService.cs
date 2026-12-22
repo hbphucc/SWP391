@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using SEAL.NET.Data;
 using SEAL.NET.DTOs.Team;
+using SEAL.NET.Helpers;
 using SEAL.NET.Models.Entities;
 using SEAL.NET.Models.Enums;
 using SEAL.NET.Services.Common;
@@ -11,6 +12,9 @@ namespace SEAL.NET.Services.Implementations
 {
     public class MatchmakingService : IMatchmakingService
     {
+        private const int MaxFreeAgents = 50;
+        private const int MaxSuggestions = 10;
+
         private readonly ApplicationDbContext _context;
         private readonly INotificationService _notificationService;
         private readonly ILogger<MatchmakingService> _logger;
@@ -38,216 +42,134 @@ namespace SEAL.NET.Services.Implementations
                 .FirstOrDefaultAsync();
         }
 
-        private static (string Role, List<string> Skills, int Xp) GetDeterministicDetails(Guid userId, string fullName)
+        /// <summary>Approved participants, leaving out organisers, judges and mentors.</summary>
+        private IQueryable<ApplicationUser> ParticipantsQuery()
         {
-            int hash = Math.Abs(userId.GetHashCode());
-            string[] roles = ["Frontend Developer", "Backend Developer", "UI/UX Designer", "AI Engineer", "Web3 Developer", "Fullstack Developer"];
+            var staffIds = _context.UserRoles
+                .Where(ur => _context.Roles.Any(r =>
+                    r.Id == ur.RoleId && (r.Name == "Admin" || r.Name == "Judge" || r.Name == "Mentor")))
+                .Select(ur => ur.UserId);
 
-            List<string>[] skills = [
-                new List<string> {"React", "TypeScript", "Tailwind CSS", "Next.js", "Redux"},
-                new List<string> {"Node.js", "Express", "ASP.NET Core", "SQL Server", "Docker"},
-                new List<string> {"Figma", "UI/UX Design", "Wireframing", "Prototyping", "User Research"},
-                new List<string> {"Python", "PyTorch", "NLP", "Machine Learning", "OpenAI"},
-                new List<string> {"Solidity", "Rust", "Smart Contracts", "Cryptography", "Ether.js"},
-                new List<string> {"Vue.js", "NestJS", "PostgreSQL", "AWS", "GraphQL"}
-            ];
-
-            int roleIdx = hash % roles.Length;
-            string role = roles[roleIdx];
-            List<string> userSkills = skills[roleIdx];
-            int xp = 1000 + (hash % 1000);
-
-            return (role, userSkills, xp);
+            return _context.Users.Where(u => u.IsApproved && !staffIds.Contains(u.Id));
         }
 
         public async Task<ServiceResult> GetFreeAgentsAsync(Guid? eventId, Guid? categoryId, string? search, string? role)
         {
-            var nonMemberRoles = await _context.Roles
-                .Where(r => r.Name == "Admin" || r.Name == "Judge" || r.Name == "Mentor")
-                .Select(r => r.Id)
-                .ToListAsync();
-
-            var nonMemberUserIds = await _context.UserRoles
-                .Where(ur => nonMemberRoles.Contains(ur.RoleId))
-                .Select(ur => ur.UserId)
-                .ToListAsync();
-
-            var query = _context.Users.Where(u => u.IsApproved && !nonMemberUserIds.Contains(u.Id));
-
             if (categoryId != null && categoryId != Guid.Empty)
             {
-                var eventOfCategory = await _context.Categories
+                eventId = await _context.Categories
                     .Where(c => c.CategoryId == categoryId)
-                    .Select(c => c.EventId)
+                    .Select(c => (Guid?)c.EventId)
                     .FirstOrDefaultAsync();
-
-                if (eventOfCategory != Guid.Empty)
-                {
-                    var categoryIdsInEvent = await _context.Categories
-                        .Where(c => c.EventId == eventOfCategory)
-                        .Select(c => c.CategoryId)
-                        .ToListAsync();
-
-                    var usersInEventTeams = await _context.TeamMembers
-                        .Include(tm => tm.Team)
-                        .Where(tm => categoryIdsInEvent.Contains(tm.Team!.CategoryId))
-                        .Select(tm => tm.UserId)
-                        .ToListAsync();
-
-                    query = query.Where(u => !usersInEventTeams.Contains(u.Id));
-                }
-            }
-            else if (eventId != null && eventId != Guid.Empty)
-            {
-                var categoryIdsInEvent = await _context.Categories
-                    .Where(c => c.EventId == eventId)
-                    .Select(c => c.CategoryId)
-                    .ToListAsync();
-
-                var usersInEventTeams = await _context.TeamMembers
-                    .Include(tm => tm.Team)
-                    .Where(tm => categoryIdsInEvent.Contains(tm.Team!.CategoryId))
-                    .Select(tm => tm.UserId)
-                    .ToListAsync();
-
-                query = query.Where(u => !usersInEventTeams.Contains(u.Id));
-            }
-            else
-            {
-                var usersInTeams = await _context.TeamMembers.Select(tm => tm.UserId).ToListAsync();
-                query = query.Where(u => !usersInTeams.Contains(u.Id));
+                if (eventId == null)
+                    return ServiceResult.NotFound("Category not found.");
             }
 
-            var users = await query.ToListAsync();
-            var dtoList = users.Select(u =>
-            {
-                var details = GetDeterministicDetails(u.Id, u.FullName);
-                return new FreeAgentDto
-                {
-                    Id = u.Id,
-                    Name = u.FullName,
-                    Email = u.Email ?? string.Empty,
-                    StudentCode = u.StudentCode,
-                    SchoolName = u.SchoolName,
-                    StudentType = u.StudentType?.ToString() ?? "External",
-                    Role = details.Role,
-                    Skills = details.Skills,
-                    Xp = details.Xp
-                };
-            });
+            // Without an event, a free agent is someone who is in no team at all.
+            var taken = _context.TeamMembers.AsQueryable();
+            if (eventId != null && eventId != Guid.Empty)
+                taken = taken.Where(tm => tm.Team!.Category!.EventId == eventId);
 
-            if (!string.IsNullOrWhiteSpace(search))
-            {
-                var searchLower = search.ToLower();
-                dtoList = dtoList.Where(d =>
-                    d.Name.ToLower().Contains(searchLower) ||
-                    d.Email.ToLower().Contains(searchLower) ||
-                    (d.StudentCode != null && d.StudentCode.ToLower().Contains(searchLower)) ||
-                    (d.SchoolName != null && d.SchoolName.ToLower().Contains(searchLower)) ||
-                    d.Skills.Any(s => s.ToLower().Contains(searchLower))
-                );
-            }
+            var query = ParticipantsQuery().Where(u => !taken.Any(tm => tm.UserId == u.Id));
 
             if (!string.IsNullOrWhiteSpace(role))
             {
-                var roleLower = role.ToLower();
-                dtoList = dtoList.Where(d => d.Role.ToLower().Contains(roleLower) || d.Skills.Any(s => s.ToLower().Contains(roleLower)));
+                if (!Enum.TryParse<DeveloperRole>(role.Trim(), ignoreCase: true, out var developerRole)
+                    || !Enum.IsDefined(developerRole))
+                    return ServiceResult.BadRequest("Role must be one of: Backend, Frontend, Fullstack.");
+
+                query = query.Where(u => u.DeveloperRole == developerRole);
             }
 
-            return ServiceResult.Ok(dtoList.ToList());
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim().ToLower();
+                query = query.Where(u =>
+                    u.FullName.ToLower().Contains(term) ||
+                    (u.StudentCode != null && u.StudentCode.ToLower().Contains(term)) ||
+                    (u.SchoolName != null && u.SchoolName.ToLower().Contains(term)) ||
+                    (u.ProgrammingLanguages != null && u.ProgrammingLanguages.ToLower().Contains(term)));
+            }
+
+            var users = await query
+                .OrderBy(u => u.FullName).ThenBy(u => u.Id)
+                .Take(MaxFreeAgents)
+                .ToListAsync();
+
+            return ServiceResult.Ok(users.Select(u => new FreeAgentDto
+            {
+                Id = u.Id,
+                Name = u.FullName,
+                StudentCode = u.StudentCode,
+                SchoolName = u.SchoolName,
+                StudentType = u.StudentType?.ToString() ?? "External",
+                Role = u.DeveloperRole?.ToString(),
+                Skills = DeveloperProfileOptions.ParseLanguages(u.ProgrammingLanguages)
+            }).ToList());
         }
 
         public async Task<ServiceResult> GetSuggestionsAsync(Guid userId)
         {
             var team = await GetCurrentUserTeamAsync(userId);
 
-            var nonMemberRoles = await _context.Roles
-                .Where(r => r.Name == "Admin" || r.Name == "Judge" || r.Name == "Mentor")
-                .Select(r => r.Id)
+            var freeAgents = await ParticipantsQuery()
+                .Where(u => u.Id != userId && !_context.TeamMembers.Any(tm => tm.UserId == u.Id))
                 .ToListAsync();
 
-            var nonMemberUserIds = await _context.UserRoles
-                .Where(ur => nonMemberRoles.Contains(ur.RoleId))
-                .Select(ur => ur.UserId)
-                .ToListAsync();
+            var teammates = team?.Members.Select(m => m.User!).ToList() ?? [];
 
-            var membersInTeams = await _context.TeamMembers.Select(tm => tm.UserId).ToListAsync();
-            var freeAgentsQuery = _context.Users.Where(u => !membersInTeams.Contains(u.Id) && !nonMemberUserIds.Contains(u.Id) && u.IsApproved);
-            var freeAgents = await freeAgentsQuery.ToListAsync();
-
-            if (team == null)
-            {
-                var defaultList = freeAgents.Take(10).Select(u =>
-                {
-                    var details = GetDeterministicDetails(u.Id, u.FullName);
-                    return new MatchmakingSuggestionDto
-                    {
-                        Id = u.Id,
-                        Name = u.FullName,
-                        Email = u.Email ?? string.Empty,
-                        Role = details.Role,
-                        Skills = details.Skills,
-                        Xp = details.Xp,
-                        MatchPercentage = 80,
-                        MatchReasons = ["Highly active user available for any team"]
-                    };
-                }).ToList();
-
-                return ServiceResult.Ok(defaultList);
-            }
-
-            var teamMemberRoles = team.Members.Select(m =>
-            {
-                var details = GetDeterministicDetails(m.UserId, m.User!.FullName);
-                return details.Role;
-            }).ToList();
-
-            var allRolesList = new List<string> { "Frontend Developer", "Backend Developer", "UI/UX Designer", "AI Engineer", "Web3 Developer" };
-            var missingRoles = allRolesList.Where(r => !teamMemberRoles.Contains(r)).ToList();
-
-            var suggestions = freeAgents.Select(u =>
-            {
-                var details = GetDeterministicDetails(u.Id, u.FullName);
-                int matchPercentage = 60;
-                var matchReasons = new List<string>();
-
-                if (missingRoles.Contains(details.Role))
-                {
-                    matchPercentage += 25;
-                    matchReasons.Add($"Your team lacks a {details.Role}");
-                }
-
-                if (team.Members.Any(m => m.User!.SchoolName != null && m.User.SchoolName.Equals(u.SchoolName, StringComparison.OrdinalIgnoreCase)))
-                {
-                    matchPercentage += 10;
-                    matchReasons.Add($"Same university ({u.SchoolName})");
-                }
-
-                if (details.Xp > 1500)
-                {
-                    matchPercentage += 4;
-                    matchReasons.Add("Experienced developer (High XP)");
-                }
-
-                if (matchPercentage > 99) matchPercentage = 99;
-
-                return new MatchmakingSuggestionDto
+            var suggestions = freeAgents
+                .Select(u => new MatchmakingSuggestionDto
                 {
                     Id = u.Id,
                     Name = u.FullName,
-                    Email = u.Email ?? string.Empty,
-                    Role = details.Role,
-                    Skills = details.Skills,
-                    Xp = details.Xp,
-                    MatchPercentage = matchPercentage,
-                    MatchReasons = matchReasons
-                };
-            })
-            .OrderByDescending(s => s.MatchPercentage)
-            .Take(10)
-            .ToList();
+                    Role = u.DeveloperRole?.ToString(),
+                    Skills = DeveloperProfileOptions.ParseLanguages(u.ProgrammingLanguages),
+                    MatchReasons = team == null ? [] : FindMatchReasons(u, teammates)
+                })
+                .OrderByDescending(s => s.MatchReasons.Count)
+                .ThenBy(s => s.Name)
+                .Take(MaxSuggestions)
+                .ToList();
 
             return ServiceResult.Ok(suggestions);
+        }
+
+        /// <summary>
+        /// What a candidate would bring to the team, using only what people wrote in
+        /// their own profiles. No reason is given for anything left blank.
+        /// </summary>
+        private static List<string> FindMatchReasons(ApplicationUser candidate, List<ApplicationUser> teammates)
+        {
+            var reasons = new List<string>();
+
+            var covered = teammates.Select(t => t.DeveloperRole).ToHashSet();
+            var fillsRole = candidate.DeveloperRole switch
+            {
+                DeveloperRole.Backend or DeveloperRole.Frontend =>
+                    !covered.Contains(candidate.DeveloperRole) && !covered.Contains(DeveloperRole.Fullstack),
+                DeveloperRole.Fullstack =>
+                    !covered.Contains(DeveloperRole.Fullstack)
+                    && !(covered.Contains(DeveloperRole.Backend) && covered.Contains(DeveloperRole.Frontend)),
+                _ => false
+            };
+            if (fillsRole)
+                reasons.Add($"Your team has no {candidate.DeveloperRole} developer");
+
+            var teamSkills = teammates
+                .SelectMany(t => DeveloperProfileOptions.ParseLanguages(t.ProgrammingLanguages))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var newSkills = DeveloperProfileOptions.ParseLanguages(candidate.ProgrammingLanguages)
+                .Where(skill => !teamSkills.Contains(skill))
+                .ToList();
+            if (newSkills.Count > 0)
+                reasons.Add($"Adds {string.Join(", ", newSkills)}");
+
+            if (!string.IsNullOrWhiteSpace(candidate.SchoolName)
+                && teammates.Any(t => string.Equals(t.SchoolName, candidate.SchoolName, StringComparison.OrdinalIgnoreCase)))
+                reasons.Add($"Same university ({candidate.SchoolName})");
+
+            return reasons;
         }
 
         public async Task<ServiceResult> CreateInvitationAsync(Guid? currentUserIdRaw, CreateInvitationRequest request)
@@ -372,7 +294,6 @@ namespace SEAL.NET.Services.Implementations
                     InviterUserName = ti.InviterUser.FullName,
                     InviteeUserId = ti.InviteeUserId,
                     InviteeUserName = ti.InviteeUser.FullName,
-                    InviteeUserEmail = ti.InviteeUser.Email ?? string.Empty,
                     Status = ti.Status.ToString(),
                     Message = ti.Message,
                     CreatedAt = ti.CreatedAt,
@@ -403,7 +324,6 @@ namespace SEAL.NET.Services.Implementations
                     InviterUserName = ti.InviterUser.FullName,
                     InviteeUserId = ti.InviteeUserId,
                     InviteeUserName = ti.InviteeUser.FullName,
-                    InviteeUserEmail = ti.InviteeUser.Email ?? string.Empty,
                     Status = ti.Status.ToString(),
                     Message = ti.Message,
                     CreatedAt = ti.CreatedAt,
@@ -433,7 +353,7 @@ namespace SEAL.NET.Services.Implementations
                 {
                     return await AcceptInvitationCoreAsync(currentUserId, id);
                 }
-                catch (DbUpdateException ex) when (PostgresErrors.IsSerializationFailure(ex) && attempt < maxAttempts)
+                catch (Exception ex) when (PostgresErrors.IsSerializationFailure(ex) && attempt < maxAttempts)
                 {
                     _logger.LogWarning(ex,
                         "Serialization conflict accepting invitation {InvitationId} for user {UserId} (attempt {Attempt}/{MaxAttempts}); retrying.",
@@ -444,7 +364,7 @@ namespace SEAL.NET.Services.Implementations
                     foreach (var entry in _context.ChangeTracker.Entries().ToList())
                         entry.State = EntityState.Detached;
                 }
-                catch (DbUpdateException ex) when (PostgresErrors.IsSerializationFailure(ex))
+                catch (Exception ex) when (PostgresErrors.IsSerializationFailure(ex))
                 {
                     _logger.LogWarning(ex,
                         "Serialization conflict accepting invitation {InvitationId} for user {UserId} persisted after {MaxAttempts} attempts; returning conflict.",

@@ -19,6 +19,7 @@ namespace SEAL.NET.DTOs.Criteria
         [Required, MaxLength(100)]
         public string CriteriaName { get; set; } = string.Empty;
 
+        [MaxLength(1000)]
         public string? Description { get; set; }
 
         [Range(0, 100)]
@@ -27,6 +28,7 @@ namespace SEAL.NET.DTOs.Criteria
         [Range(0, 100)]
         public decimal MaxScore { get; set; } = 100;
 
+        [EnumDataType(typeof(CriterionType))]
         public CriterionType CriterionType { get; set; } = CriterionType.Unspecified;
 
         public int DisplayOrder { get; set; }

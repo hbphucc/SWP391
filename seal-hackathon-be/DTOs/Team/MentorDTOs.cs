@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using System;
 
 namespace SEAL.NET.DTOs.Team
@@ -75,6 +76,7 @@ namespace SEAL.NET.DTOs.Team
 
     public class SaveNotesRequest
     {
+        [MaxLength(4000)]
         public string? Notes { get; set; }
     }
 }

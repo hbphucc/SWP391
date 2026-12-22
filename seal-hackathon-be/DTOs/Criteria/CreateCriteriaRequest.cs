@@ -15,6 +15,7 @@ namespace SEAL.NET.DTOs.Criteria
         public decimal Weight { get; set; }
 
         /// <summary>Technical or Soft; omit to leave the criterion unlabelled.</summary>
+        [EnumDataType(typeof(CriterionType))]
         public CriterionType CriterionType { get; set; } = CriterionType.Unspecified;
     }
 }

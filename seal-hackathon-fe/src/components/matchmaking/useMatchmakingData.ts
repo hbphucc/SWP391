@@ -33,14 +33,12 @@ export interface TeamData {
 export interface FreeAgentOrSuggestion {
   id: string;
   name: string;
-  email: string;
   studentCode?: string | null;
   schoolName?: string | null;
   studentType?: string;
-  role: string;
+  // From the person's own profile; null when they have not filled it in.
+  role: string | null;
   skills: string[];
-  xp: number;
-  matchPercentage?: number;
   matchReasons?: string[];
 }
 
@@ -52,7 +50,6 @@ export interface InvitationResponse {
   inviterUserName: string;
   inviteeUserId: string;
   inviteeUserName: string;
-  inviteeUserEmail: string;
   status: string;
   message?: string | null;
   createdAt: string;

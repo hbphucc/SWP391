@@ -63,8 +63,14 @@ export type InvitationResponse = {
   inviterUserName: string;
   inviteeUserId: string;
   inviteeUserName: string;
-  inviteeUserEmail: string;
   status: string;
   message?: string;
   createdAt: string;
+};
+
+export type MemberSuggestion = {
+  id: string;
+  fullName: string;
+  studentCode: string | null;
+  schoolName: string | null;
 };
