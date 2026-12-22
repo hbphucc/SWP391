@@ -414,6 +414,11 @@ static async Task SeedDatabaseOnStartupAsync(WebApplication app, IServiceProvide
         try
         {
             await DbSeeder.SeedRolesAndAdminAsync(serviceProvider);
+            if (app.Configuration.GetValue<bool>("DemoData:Enabled"))
+            {
+                await ActivatorUtilities.CreateInstance<DemoSeeder>(serviceProvider)
+                    .SeedAsync(app.Configuration["DemoData:Password"]);
+            }
             return;
         }
         catch (PostgresException ex) when (IsSupabasePoolLimit(ex) && attempt < delays.Length)

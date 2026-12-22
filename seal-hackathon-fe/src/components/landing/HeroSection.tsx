@@ -9,7 +9,6 @@ import styles from "./LandingPage.module.css";
 
 const HERO_SLIDES = [
   "/images/hero_banner.png",
-  "/images/hero_slide_2.jpg",
   "/images/hero_slide_3.jpg",
   "/images/hero_slide_4.jpg",
 ];

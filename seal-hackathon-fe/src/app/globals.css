@@ -687,6 +687,7 @@ a:hover { color: var(--color-primary); }
 }
 
 /* Custom Antd Table styling for Glassmorphism */
+.custom-antd-table .ant-table-content { overflow-x: auto; }
 .custom-antd-table .ant-table { 
   background: transparent !important; 
   color: var(--color-text) !important; 

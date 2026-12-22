@@ -400,7 +400,7 @@ export default function UsersPage() {
         </button>
       </div>
 
-      <div style={{ display: "flex", gap: "1rem", marginBottom: "1.5rem" }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", marginBottom: "1.5rem" }}>
         {TABS.map((tab) => (
           <button
             key={tab.key}

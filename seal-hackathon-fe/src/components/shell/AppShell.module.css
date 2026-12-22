@@ -2,6 +2,8 @@
 
 .main {
   flex: 1;
+  /* Lets a wide table scroll inside its card instead of pushing the page sideways. */
+  min-width: 0;
   min-height: 100dvh;
   transition: margin-left var(--transition-base);
   background: var(--color-bg);
