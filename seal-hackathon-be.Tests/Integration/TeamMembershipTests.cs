@@ -33,7 +33,17 @@ public class TeamMembershipTests(PostgresFixture postgres)
         return (await service.AcceptInvitationAsync(userId, invitationId)).Outcome;
     }
 
-    private async Task<ServiceOutcome> AddMemberAsync(Team team, Guid userId, SaveBarrier barrier)
+    private Task<ServiceOutcome> AddMemberAsync(Team team, Guid userId, SaveBarrier barrier) =>
+        WithTeamServiceAsync(barrier, service => service.AddMemberAsync(
+            team.LeaderId, team.TeamId, new AddTeamMemberRequest { UserId = userId }));
+
+    private Task<ServiceOutcome> CreateTeamAsync(
+        Guid leaderId, Guid categoryId, string name, Guid[] members, SaveBarrier barrier) =>
+        WithTeamServiceAsync(barrier, service => service.CreateTeamAsync(
+            leaderId, new CreateTeamRequest { TeamName = name, CategoryId = categoryId, MemberIds = [.. members] }));
+
+    private async Task<ServiceOutcome> WithTeamServiceAsync(
+        SaveBarrier barrier, Func<TeamService, Task<ServiceResult>> act)
     {
         await using var db = postgres.CreateContext(barrier);
         var services = new ServiceCollection().AddLogging().AddSingleton(db);
@@ -43,8 +53,7 @@ public class TeamMembershipTests(PostgresFixture postgres)
             db, new FakeNotificationService(),
             provider.GetRequiredService<UserManager<ApplicationUser>>(), NullLogger<TeamService>.Instance);
 
-        return (await service.AddMemberAsync(
-            team.LeaderId, team.TeamId, new AddTeamMemberRequest { UserId = userId })).Outcome;
+        return (await act(service)).Outcome;
     }
 
     private async Task<int> CountMembersAsync(Team team)
@@ -165,5 +174,38 @@ public class TeamMembershipTests(PostgresFixture postgres)
 
         Assert.Equal(OneAcceptedOneRefused, outcomes.Order());
         Assert.Equal(5, await CountMembersAsync(team));
+    }
+
+    [Fact]
+    public async Task Creating_two_teams_at_once_leaves_the_leader_in_one()
+    {
+        var (leader, members, category) = await ArrangeAsync(c =>
+            (c.AddUser(), new[] { c.AddUser().Id, c.AddUser().Id }, c.Category));
+        var barrier = new SaveBarrier(participants: 2);
+
+        var outcomes = await Task.WhenAll(
+            CreateTeamAsync(leader.Id, category.CategoryId, "First", members, barrier),
+            CreateTeamAsync(leader.Id, category.CategoryId, "Second", members, barrier));
+
+        Assert.Equal(OneAcceptedOneRefused, outcomes.Order());
+        await using var db = postgres.CreateContext();
+        Assert.Equal(1, await db.TeamMembers.CountAsync(m => m.UserId == leader.Id));
+        Assert.Equal(2, await db.TeamInvitations.CountAsync(i => i.InviterUserId == leader.Id));
+    }
+
+    [Fact]
+    public async Task Two_leaders_taking_the_same_name_at_once_get_one_team()
+    {
+        var (first, second, members, category) = await ArrangeAsync(c =>
+            (c.AddUser(), c.AddUser(), new[] { c.AddUser().Id, c.AddUser().Id }, c.Category));
+        var barrier = new SaveBarrier(participants: 2);
+
+        var outcomes = await Task.WhenAll(
+            CreateTeamAsync(first.Id, category.CategoryId, "Same", members, barrier),
+            CreateTeamAsync(second.Id, category.CategoryId, "Same", members, barrier));
+
+        Assert.Equal(OneAcceptedOneRefused, outcomes.Order());
+        await using var db = postgres.CreateContext();
+        Assert.Equal(1, await db.Teams.CountAsync(t => t.CategoryId == category.CategoryId));
     }
 }

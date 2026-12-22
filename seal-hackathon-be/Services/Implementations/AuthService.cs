@@ -253,7 +253,7 @@ namespace SEAL.NET.Services.Implementations
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Google authentication failed.");
-                return ServiceResult.ServerError($"An error occurred during Google authentication: {ex.Message}");
+                return ServiceResult.ServerError("Could not sign in with Google. Please try again.");
             }
         }
 
@@ -522,6 +522,8 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.OkMessage("Password changed successfully.");
         }
 
+        private const string OtpEmailFailedMessage = "Could not send the email. Please try again later.";
+
         public async Task<ServiceResult> ForgotPasswordAsync(ForgotPasswordRequest model)
         {
             var user = await _userManager.FindByEmailAsync(model.Email);
@@ -552,13 +554,13 @@ namespace SEAL.NET.Services.Implementations
             {
                 _logger.LogError(ex, "Password-reset OTP email could not be sent (configuration error).");
                 await ClearPasswordResetOtpAsync(user);
-                return ServiceResult.ServerError(ex.Message);
+                return ServiceResult.ServerError(OtpEmailFailedMessage);
             }
             catch (SmtpException ex)
             {
                 _logger.LogError(ex, "Password-reset OTP email could not be sent (SMTP failure).");
                 await ClearPasswordResetOtpAsync(user);
-                return ServiceResult.ServerError("Could not send OTP email. Please check Gmail SMTP credentials.");
+                return ServiceResult.ServerError(OtpEmailFailedMessage);
             }
 
             return ServiceResult.Ok(new { message = "If the email exists, an OTP has been sent." });
