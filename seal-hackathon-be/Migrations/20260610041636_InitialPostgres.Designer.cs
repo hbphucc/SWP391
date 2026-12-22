@@ -171,8 +171,9 @@ namespace SEAL.NET.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp without time zone");
 
-                    b.Property<int?>("DeveloperRole")
-                        .HasColumnType("integer");
+                    b.Property<string>("DeveloperRole")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<string>("Email")
                         .HasMaxLength(256)
@@ -231,8 +232,9 @@ namespace SEAL.NET.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
 
-                    b.Property<int?>("StudentType")
-                        .HasColumnType("integer");
+                    b.Property<string>("StudentType")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<bool>("TwoFactorEnabled")
                         .HasColumnType("boolean");
