@@ -1,0 +1,156 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using SEAL.NET.Models.Entities;
+using SEAL.NET.Tests.Support;
+
+namespace SEAL.NET.Tests.Integration;
+
+/// <summary>What a client sees over HTTP: one error shape, and lists that can be paged to the end.</summary>
+[Collection(PostgresCollection.Name)]
+public sealed class ApiContractTests(PostgresFixture postgres) : IAsyncLifetime
+{
+    private string _connectionString = "";
+    private ApiFactory _api = null!;
+
+    public async Task InitializeAsync()
+    {
+        _connectionString = await postgres.CreateDatabaseAsync();
+        _api = new ApiFactory(_connectionString);
+    }
+
+    public async Task DisposeAsync() => await _api.DisposeAsync();
+
+    private static async Task<JsonElement> AssertErrorAsync(
+        HttpResponseMessage response, HttpStatusCode status, string code)
+    {
+        Assert.Equal(status, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(code, body.GetProperty("code").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(body.GetProperty("message").GetString()));
+        return body;
+    }
+
+    [Fact]
+    public async Task Every_kind_of_failure_has_the_same_shape()
+    {
+        var visitor = _api.CreateBrowser();
+        var (member, _) = await _api.SignInAsync("Member");
+
+        await AssertErrorAsync(await visitor.GetAsync("/api/teams/my-team"), HttpStatusCode.Unauthorized, "Unauthorized");
+        await AssertErrorAsync(await member.GetAsync("/api/admin/users"), HttpStatusCode.Forbidden, "Forbidden");
+        await AssertErrorAsync(await member.GetAsync($"/api/documents/{Guid.NewGuid()}/download"), HttpStatusCode.NotFound, "NotFound");
+        await AssertErrorAsync(await member.GetAsync("/api/nowhere"), HttpStatusCode.NotFound, "NotFound");
+        await AssertErrorAsync(await member.GetAsync("/api/users/free-agents?role=Wizard"), HttpStatusCode.BadRequest, "BadRequest");
+
+        var stranger = _api.CreateClient();
+        await AssertErrorAsync(
+            await stranger.PostAsJsonAsync("/api/auth/login", new { }), HttpStatusCode.Forbidden, "InvalidOrigin");
+    }
+
+    [Fact]
+    public async Task Invalid_input_names_each_field()
+    {
+        var response = await _api.CreateBrowser().PostAsJsonAsync("/api/auth/login", new { email = "nope", password = "" });
+
+        var body = await AssertErrorAsync(response, HttpStatusCode.BadRequest, "ValidationFailed");
+
+        Assert.Equal(["Email", "Password"], body.GetProperty("details").EnumerateObject().Select(p => p.Name).Order());
+    }
+
+    [Fact]
+    public async Task Too_many_logins_get_the_same_shape()
+    {
+        var visitor = _api.CreateBrowser();
+        HttpResponseMessage last = null!;
+        for (var i = 0; i < 11; i++)
+            last = await visitor.PostAsJsonAsync("/api/auth/login", new { email = "a@test.local", password = "wrong" });
+
+        await AssertErrorAsync(last, HttpStatusCode.TooManyRequests, "TooManyRequests");
+    }
+
+    [Fact]
+    public async Task Audit_log_pages_reach_every_row_once()
+    {
+        var (admin, adminId) = await _api.SignInAsync("Admin");
+        await AddAsync(Enumerable.Range(0, 5).Select(i => new AuditLog
+        {
+            // The same time on purpose: ties are what break paging.
+            Action = "tie", EntityType = "Event", Description = $"Row {i}", ActorUserId = adminId, CreatedAt = DateTime.UtcNow
+        }));
+
+        var seen = new List<string?>();
+        for (var page = 1; page <= 3; page++)
+        {
+            var body = await admin.GetFromJsonAsync<JsonElement>($"/api/admin/audit-logs?action=tie&pageSize=2&page={page}");
+            Assert.Equal(5, body.GetProperty("total").GetInt32());
+            seen.AddRange(body.GetProperty("items").EnumerateArray().Select(l => l.GetProperty("description").GetString()));
+        }
+
+        Assert.Equal(["Row 0", "Row 1", "Row 2", "Row 3", "Row 4"], seen.Order());
+    }
+
+    [Fact]
+    public async Task Audit_log_filters_run_on_the_server()
+    {
+        var (admin, adminId) = await _api.SignInAsync("Admin");
+        await AddAsync(
+        [
+            new AuditLog { Action = "old", Description = "Alpha", ActorUserId = adminId, CreatedAt = DateTime.UtcNow.AddDays(-10) },
+            new AuditLog { Action = "new", EntityType = "Team", Description = "Beta", CreatedAt = DateTime.UtcNow }
+        ]);
+
+        Assert.Equal(["Beta"], await FindAsync($"from={DateTime.UtcNow.AddDays(-1):O}"));
+        Assert.Equal(["Beta"], await FindAsync($"from={DateTime.UtcNow.AddDays(-1):yyyy-MM-dd}"));
+        Assert.Equal(["Alpha"], await FindAsync("search=ALPH"));
+        Assert.Equal(["Alpha"], await FindAsync("search=test%20admin"));
+        Assert.Equal(["Beta"], await FindAsync("entityType=Team"));
+
+        var options = await admin.GetFromJsonAsync<JsonElement>("/api/admin/audit-logs/filters");
+        Assert.Equal(["new", "old"], options.GetProperty("actions").EnumerateArray().Select(a => a.GetString()));
+
+        async Task<IEnumerable<string?>> FindAsync(string query) =>
+            (await admin.GetFromJsonAsync<JsonElement>($"/api/admin/audit-logs?{query}"))
+                .GetProperty("items").EnumerateArray().Select(l => l.GetProperty("description").GetString()).ToList();
+    }
+
+    [Fact]
+    public async Task Notifications_report_all_unread_not_just_this_page()
+    {
+        var (member, userId) = await _api.SignInAsync("Member");
+        await AddAsync(Enumerable.Range(0, 25).Select(i => new Notification
+        {
+            UserId = userId, Title = "T", Message = "M", Type = "team", IsRead = i < 2, CreatedAt = DateTime.UtcNow.AddMinutes(-i)
+        }));
+
+        var page = await member.GetFromJsonAsync<JsonElement>("/api/notifications?page=2");
+
+        Assert.Equal(5, page.GetProperty("items").GetArrayLength());
+        Assert.Equal(25, page.GetProperty("total").GetInt32());
+        Assert.Equal(23, page.GetProperty("unread").GetInt32());
+    }
+
+    [Fact]
+    public async Task User_list_filters_and_refuses_oversized_pages()
+    {
+        var (admin, _) = await _api.SignInAsync("Admin");
+        await _api.SignInAsync("Judge");
+
+        var judges = await admin.GetFromJsonAsync<JsonElement>("/api/admin/users?search=test+judge&approved=true");
+        var user = Assert.Single(judges.GetProperty("items").EnumerateArray());
+        Assert.Equal("Judge", user.GetProperty("roles")[0].GetString());
+
+        var pending = await admin.GetFromJsonAsync<JsonElement>("/api/admin/users?approved=false");
+        Assert.Equal(0, pending.GetProperty("total").GetInt32());
+
+        await AssertErrorAsync(
+            await admin.GetAsync("/api/admin/users?pageSize=5000"), HttpStatusCode.BadRequest, "ValidationFailed");
+    }
+
+    private async Task AddAsync(IEnumerable<object> rows)
+    {
+        await using var db = PostgresFixture.CreateContext(_connectionString);
+        db.AddRange(rows);
+        await db.SaveChangesAsync();
+    }
+}

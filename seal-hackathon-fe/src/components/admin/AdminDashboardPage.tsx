@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Users, Shield, Calendar, UserCheck, RefreshCw } from "lucide-react";
 import { App } from "antd";
-import { apiRequest } from "@/lib/api";
+import { apiRequest, type Paged } from "@/lib/api";
 import StatCardRow from "@/components/workspace/StatCardRow";
 import PageHeader from "@/components/workspace/PageHeader";
 import PendingUsersPanel, { type BackendUser } from "@/components/admin/PendingUsersPanel";
@@ -31,7 +31,7 @@ export default function AdminDashboardPage() {
   // caches the detail pages keep under ["admin-users"] / ["admin-role-requests"].
   const usersQuery = useQuery({
     queryKey: ["admin-overview-users"],
-    queryFn: () => apiRequest<BackendUser[]>("/admin/users"),
+    queryFn: () => apiRequest<Paged<BackendUser>>("/admin/users?approved=false&pageSize=5"),
   });
   const roleRequestsQuery = useQuery({
     queryKey: ["admin-overview-role-requests"],
@@ -46,7 +46,8 @@ export default function AdminDashboardPage() {
     queryFn: () => apiRequest<EventDto[]>("/Events"),
   });
 
-  const users = usersQuery.data ?? [];
+  const pendingUsers = usersQuery.data?.items ?? [];
+  const pendingUserCount = usersQuery.data?.total ?? 0;
   const roleRequests = roleRequestsQuery.data ?? [];
   const teams = teamsQuery.data ?? [];
   const events = eventsQuery.data ?? [];
@@ -63,7 +64,6 @@ export default function AdminDashboardPage() {
     }
   }, [usersQuery.error, roleRequestsQuery.error, teamsQuery.error, eventsQuery.error, message]);
 
-  const pendingUsers = users.filter((u) => !u.isApproved);
   const pendingTeams = teams.filter((t) => t.status === "Pending");
   const activeEvents = events.filter((e) => e.status === "Ongoing" || e.status === "Published").length;
 
@@ -109,14 +109,14 @@ export default function AdminDashboardPage() {
 
       <StatCardRow
         items={[
-          { icon: Users, label: "Pending Users", value: loading ? "..." : pendingUsers.length, color: "var(--color-primary)" },
+          { icon: Users, label: "Pending Users", value: loading ? "..." : pendingUserCount, color: "var(--color-primary)" },
           { icon: Shield, label: "Role Requests", value: loading ? "..." : roleRequests.length, color: "var(--color-amber)" },
           { icon: UserCheck, label: "Pending Teams", value: loading ? "..." : pendingTeams.length, color: "var(--color-violet)" },
           { icon: Calendar, label: "Active Events", value: loading ? "..." : activeEvents, color: "var(--color-emerald)" },
         ]}
       />
 
-      <PendingUsersPanel users={pendingUsers} loading={loading} busyAction={busyAction} onAction={handleUserAction} />
+      <PendingUsersPanel users={pendingUsers} total={pendingUserCount} loading={loading} busyAction={busyAction} onAction={handleUserAction} />
       <PendingTeamsPanel teams={pendingTeams} loading={loading} busyAction={busyAction} onAction={handleTeamAction} />
       <AdminQuickLinks />
     </div>

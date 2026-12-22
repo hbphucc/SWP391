@@ -1,30 +1,18 @@
 "use client";
-import { useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Bell, CheckCircle } from "lucide-react";
-import { App } from "antd";
+import { App, Pagination } from "antd";
 import { apiRequest } from "@/lib/api";
-
-type NotificationDto = {
-  id: string;
-  title: string;
-  message: string;
-  type: string;
-  isRead: boolean;
-  createdAt: string;
-};
+import { useNotifications } from "@/lib/useNotifications";
 
 export default function UserNotificationsPage() {
   const { message } = App.useApp();
-  const {
-    data: notifications = [],
-    isLoading: loading,
-    error,
-    refetch: refreshNotifications,
-  } = useQuery({
-    queryKey: ["notifications"],
-    queryFn: () => apiRequest<NotificationDto[]>("/notifications"),
-  });
+  const queryClient = useQueryClient();
+  const [page, setPage] = useState(1);
+  const { data: inbox, isLoading: loading, error } = useNotifications(page);
+  const notifications = inbox?.items ?? [];
+  const refreshNotifications = () => queryClient.invalidateQueries({ queryKey: ["notifications"] });
 
   useEffect(() => {
     if (error) message.error(error instanceof Error ? error.message : "Could not load notifications.");
@@ -57,7 +45,7 @@ export default function UserNotificationsPage() {
         <div>
           <h1 className="page-title">Notifications</h1>
         </div>
-        <button className="btn btn-secondary" onClick={markAllRead} disabled={notifications.every((item) => item.isRead)}>
+        <button className="btn btn-secondary" onClick={markAllRead} disabled={!inbox?.unread}>
           <CheckCircle size={16} /> Mark all as read
         </button>
       </div>
@@ -103,6 +91,18 @@ export default function UserNotificationsPage() {
           </div>
         )}
       </div>
+
+      {inbox && inbox.total > inbox.pageSize && (
+        <Pagination
+          align="end"
+          style={{ marginTop: "1rem" }}
+          current={page}
+          pageSize={inbox.pageSize}
+          total={inbox.total}
+          showSizeChanger={false}
+          onChange={setPage}
+        />
+      )}
     </div>
   );
 }

@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Identity;
+
 namespace SEAL.NET.Services.Common
 {
     public enum ServiceOutcome
@@ -19,6 +21,7 @@ namespace SEAL.NET.Services.Common
     /// <para>
     /// The <see cref="Body"/> is the value serialized to the response, so services build
     /// the exact response shape (anonymous object or DTO) the frontend already expects.
+    /// Every failure carries an <see cref="ApiError"/>.
     /// </para>
     /// </summary>
     public sealed class ServiceResult
@@ -51,26 +54,40 @@ namespace SEAL.NET.Services.Common
         /// <summary>200 with a simple <c>{ message }</c> body.</summary>
         public static ServiceResult OkMessage(string message) => new(ServiceOutcome.Ok, new { message });
 
-        /// <summary>400 with a <c>{ message }</c> body.</summary>
-        public static ServiceResult BadRequest(string message) => new(ServiceOutcome.BadRequest, new { message });
+        public static ServiceResult BadRequest(string message, object? details = null) =>
+            Fail(ServiceOutcome.BadRequest, "BadRequest", message, details);
 
-        /// <summary>400 with a custom body (e.g. <c>{ message, users }</c>).</summary>
-        public static ServiceResult BadRequestBody(object body) => new(ServiceOutcome.BadRequest, body);
+        /// <summary>400 listing the account rules ASP.NET Identity says were broken.</summary>
+        public static ServiceResult BadRequest(IEnumerable<IdentityError> errors)
+        {
+            var list = errors.ToList();
+            return Fail(
+                ServiceOutcome.BadRequest, "ValidationFailed",
+                string.Join(" ", list.Select(e => e.Description)),
+                list.Select(e => new { e.Code, e.Description }));
+        }
 
-        /// <summary>401 with a <c>{ message }</c> body.</summary>
-        public static ServiceResult Unauthorized(string message) => new(ServiceOutcome.Unauthorized, new { message });
+        public static ServiceResult Unauthorized(string message) =>
+            Fail(ServiceOutcome.Unauthorized, "Unauthorized", message);
 
-        /// <summary>404 with a <c>{ message }</c> body.</summary>
-        public static ServiceResult NotFound(string message) => new(ServiceOutcome.NotFound, new { message });
+        public static ServiceResult NotFound(string message) =>
+            Fail(ServiceOutcome.NotFound, "NotFound", message);
 
-        /// <summary>403 (no body, mirrors <c>Forbid()</c>).</summary>
+        /// <summary>403. The body is filled in later, like every refusal from the framework.</summary>
         public static ServiceResult Forbidden() => new(ServiceOutcome.Forbidden, null);
 
-        /// <summary>409 with a structured <c>{ code, message }</c> body for client-side branching.</summary>
+        /// <summary>409 with its own <paramref name="code"/>, so clients can tell conflicts apart.</summary>
         public static ServiceResult Conflict(string code, string message) =>
-            new(ServiceOutcome.Conflict, new { code, message });
+            Fail(ServiceOutcome.Conflict, code, message);
 
-        /// <summary>500 with a <c>{ message }</c> body.</summary>
-        public static ServiceResult ServerError(string message) => new(ServiceOutcome.ServerError, new { message });
+        /// <summary>409 when other requests kept changing the same rows until retries ran out.</summary>
+        public static ServiceResult ConcurrentUpdate() =>
+            Conflict("ConcurrentUpdate", "Could not complete the request due to a concurrent change. Please try again.");
+
+        public static ServiceResult ServerError(string message) =>
+            Fail(ServiceOutcome.ServerError, "ServerError", message);
+
+        private static ServiceResult Fail(ServiceOutcome outcome, string code, string message, object? details = null) =>
+            new(outcome, new ApiError(code, message, details));
     }
 }

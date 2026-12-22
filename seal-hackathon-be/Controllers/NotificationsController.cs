@@ -26,8 +26,8 @@ namespace SEAL.NET.Controllers
         }
 
         [HttpGet]
-        public async Task<IActionResult> GetMyNotifications()
-            => this.ToActionResult(await _inboxService.GetMyNotificationsAsync(TryGetCurrentUserId()));
+        public async Task<IActionResult> GetMyNotifications([FromQuery] PageRequest paging)
+            => this.ToActionResult(await _inboxService.GetMyNotificationsAsync(TryGetCurrentUserId(), paging));
 
         [HttpPost("{id}/read")]
         public async Task<IActionResult> MarkAsRead(Guid id)

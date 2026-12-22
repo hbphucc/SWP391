@@ -1,3 +1,5 @@
+using SEAL.NET.Services.Common;
+
 namespace SEAL.NET.Middleware
 {
     /// <summary>
@@ -37,8 +39,7 @@ namespace SEAL.NET.Middleware
             if (RequiresOriginCheck(context.Request) && !IsTrustedOrigin(context.Request))
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                context.Response.ContentType = "application/json";
-                await context.Response.WriteAsJsonAsync(new { message = "Invalid request origin." });
+                await context.Response.WriteAsJsonAsync(new ApiError("InvalidOrigin", "Invalid request origin."));
                 return;
             }
 

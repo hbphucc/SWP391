@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using System.Security.Claims;
 using SEAL.NET.Services.Interfaces;
+using SEAL.NET.Services.Common;
 
 namespace SEAL.NET.Controllers
 {
@@ -38,7 +39,7 @@ namespace SEAL.NET.Controllers
             // Deliberately the same answer for "no such round", "not a calibration
             // round" and "not your round" — the caller learns nothing either way.
             return result == null
-                ? NotFound(new { message = "Calibration round not found." })
+                ? this.ToActionResult(ServiceResult.NotFound("Calibration round not found."))
                 : Ok(result);
         }
     }

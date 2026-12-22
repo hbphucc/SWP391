@@ -1,9 +1,10 @@
 "use client";
 import { useState, useEffect } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Users, UserPlus, CheckCircle, XCircle, Mail, Shield, Building2 } from "lucide-react";
 import { App, Table, Tag, Button, Modal, Form, Input, Select } from "antd";
-import { apiRequest, fetchCurrentUser } from "@/lib/api";
+import { apiRequest, fetchCurrentUser, type Paged } from "@/lib/api";
+import { useDebounced } from "@/lib/useDebounced";
 
 interface UserItem {
   id: string;
@@ -24,6 +25,12 @@ const JUDGE_TYPE_OPTIONS: { value: JudgeType; label: string }[] = [
   { value: "Internal", label: "Faculty" },
   { value: "Guest", label: "Guest" },
 ];
+
+const TABS = [
+  { key: "approved", label: "Approved Users" },
+  { key: "pending", label: "Pending Users" },
+  { key: "requests", label: "Role Requests" },
+] as const;
 
 interface RoleRequestItem {
   id: string;
@@ -60,7 +67,10 @@ interface CreateJudgeValues {
 
 export default function UsersPage() {
   const { message, modal } = App.useApp();
-  const [activeTab, setActiveTab] = useState("approved");
+  const [activeTab, setActiveTab] = useState<"approved" | "pending" | "requests">("approved");
+  const [page, setPage] = useState(1);
+  const [searchText, setSearchText] = useState("");
+  const search = useDebounced(searchText.trim());
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   // Per-row action guard (`approve-<id>` / `reject-<id>`) against double-clicks.
@@ -75,15 +85,17 @@ export default function UsersPage() {
   const authChecked = !authLoading;
 
   const {
-    data: users = [],
+    data: userPage,
     isFetching: usersFetching,
     error: usersError,
     refetch: loadUsers,
   } = useQuery({
-    queryKey: ["admin-users"],
+    queryKey: ["admin-users", activeTab, search, page],
     queryFn: async () => {
-      const data = await apiRequest<BackendUser[]>("/admin/users");
-      return data.map<UserItem>((user) => {
+      const params = new URLSearchParams({ approved: String(activeTab === "approved"), page: String(page) });
+      if (search) params.set("search", search);
+      const data = await apiRequest<Paged<BackendUser>>(`/admin/users?${params}`);
+      const items = data.items.map<UserItem>((user) => {
         const mappedRole = user.roles?.includes("Admin") ? "Admin"
             : user.roles?.includes("Mentor") ? "Mentor"
             : user.roles?.includes("Judge") ? "Judge"
@@ -99,8 +111,10 @@ export default function UsersPage() {
           judgeType: user.judgeType ?? "Unspecified",
         };
       });
+      return { ...data, items };
     },
-    enabled: isAdmin,
+    enabled: isAdmin && activeTab !== "requests",
+    placeholderData: keepPreviousData,
   });
 
   const {
@@ -129,6 +143,9 @@ export default function UsersPage() {
     },
     enabled: isAdmin,
   });
+
+  // Approving or rejecting the last person on a page leaves that page empty.
+  if (page > 1 && !usersFetching && userPage?.items.length === 0) setPage(page - 1);
 
   const loading = usersFetching || roleRequestsFetching;
 
@@ -384,12 +401,26 @@ export default function UsersPage() {
       </div>
 
       <div style={{ display: "flex", gap: "1rem", marginBottom: "1.5rem" }}>
-        <button className={`btn ${activeTab === "approved" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("approved")}>
-          Approved Users
-        </button>
-        <button className={`btn ${activeTab === "requests" ? "btn-primary" : "btn-secondary"}`} onClick={() => setActiveTab("requests")}>
-          Role Requests
-        </button>
+        {TABS.map((tab) => (
+          <button
+            key={tab.key}
+            className={`btn ${activeTab === tab.key ? "btn-primary" : "btn-secondary"}`}
+            onClick={() => { setActiveTab(tab.key); setPage(1); }}
+          >
+            {tab.label}
+          </button>
+        ))}
+        {activeTab !== "requests" && (
+          <Input
+            allowClear
+            placeholder="Search name, email or student code"
+            aria-label="Search users"
+            value={searchText}
+            maxLength={100}
+            onChange={(event) => { setSearchText(event.target.value); setPage(1); }}
+            style={{ maxWidth: 320 }}
+          />
+        )}
       </div>
 
       <div className="card">
@@ -405,11 +436,18 @@ export default function UsersPage() {
         ) : (
           <Table 
             className="custom-antd-table"
-            dataSource={activeTab === "pending" ? users.filter(u => u.status === "Pending") : users.filter(u => u.status === "Approved")} 
+            dataSource={userPage?.items ?? []}
             columns={columns} 
             rowKey="id" 
             loading={loading}
-            pagination={false}
+            pagination={{
+              current: page,
+              pageSize: userPage?.pageSize ?? 20,
+              total: userPage?.total ?? 0,
+              showSizeChanger: false,
+              hideOnSinglePage: true,
+              onChange: setPage,
+            }}
           />
         )}
       </div>

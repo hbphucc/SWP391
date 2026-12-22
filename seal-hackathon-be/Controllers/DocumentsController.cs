@@ -38,7 +38,7 @@ namespace SEAL.NET.Controllers
         public async Task<IActionResult> Upload(IFormFile file, [FromForm] Guid? eventId)
         {
             if (file == null || file.Length == 0)
-                return BadRequest(new { message = "No file uploaded." });
+                return this.ToActionResult(ServiceResult.BadRequest("No file uploaded."));
 
             using var stream = file.OpenReadStream();
             return this.ToActionResult(await _documentService.UploadAsync(
@@ -50,7 +50,7 @@ namespace SEAL.NET.Controllers
         {
             var roles = User.Claims.Where(c => c.Type == ClaimTypes.Role).Select(c => c.Value).ToList();
             var file = await _documentService.GetDownloadAsync(id, TryGetCurrentUserId(), roles);
-            if (file == null) return NotFound(new { message = "Document not found." });
+            if (file == null) return this.ToActionResult(ServiceResult.NotFound("Document not found."));
 
             return File(file.Content, file.ContentType, file.FileName);
         }

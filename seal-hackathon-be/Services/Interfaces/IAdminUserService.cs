@@ -5,8 +5,7 @@ namespace SEAL.NET.Services.Interfaces
 {
     public interface IAdminUserService
     {
-        Task<ServiceResult> GetUsersAsync(int page, int pageSize);
-        Task<ServiceResult> GetPendingUsersAsync(int page, int pageSize);
+        Task<ServiceResult> GetUsersAsync(UserListQuery query);
         Task<ServiceResult> ApproveUserAsync(Guid? actorUserId, Guid userId);
         Task<ServiceResult> RejectUserAsync(Guid? actorUserId, Guid userId);
         Task<ServiceResult> UpdateUserRoleAsync(Guid? actorUserId, Guid userId, UpdateUserRoleRequest request);

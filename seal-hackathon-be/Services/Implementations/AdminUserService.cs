@@ -60,26 +60,29 @@ namespace SEAL.NET.Services.Implementations
                 .ToDictionary(g => g.Key, g => g.Select(x => x.Name!).ToList());
         }
 
-        // Callers page through results instead of loading the whole Users table;
-        // MaxPageSize mirrors the 200-row cap used for audit logs.
-        private const int MaxPageSize = 200;
-
-        private static (int Page, int PageSize) NormalizePaging(int page, int pageSize)
-            => (Math.Max(page, 1), Math.Clamp(pageSize, 1, MaxPageSize));
-
-        public async Task<ServiceResult> GetUsersAsync(int page, int pageSize)
+        public async Task<ServiceResult> GetUsersAsync(UserListQuery query)
         {
-            (page, pageSize) = NormalizePaging(page, pageSize);
+            var users = _userManager.Users.AsNoTracking();
 
-            var users = await _userManager.Users
-                .OrderByDescending(u => u.CreatedAt)
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .ToListAsync();
+            if (query.Approved != null)
+                users = users.Where(u => u.IsApproved == query.Approved);
 
-            var roleMap = await GetRoleMapAsync(users.Select(u => u.Id));
+            if (!string.IsNullOrWhiteSpace(query.Search))
+            {
+                var term = query.Search.Trim().ToLower();
+                users = users.Where(u =>
+                    u.FullName.ToLower().Contains(term) ||
+                    (u.Email != null && u.Email.ToLower().Contains(term)) ||
+                    (u.StudentCode != null && u.StudentCode.ToLower().Contains(term)));
+            }
 
-            var result = users.Select(user => (object)new
+            var page = await users
+                .OrderByDescending(u => u.CreatedAt).ThenBy(u => u.Id)
+                .ToPageAsync(query);
+
+            var roleMap = await GetRoleMapAsync(page.Items.Select(u => u.Id));
+
+            var items = page.Items.Select(user => (object)new
             {
                 user.Id,
                 user.FullName,
@@ -93,35 +96,7 @@ namespace SEAL.NET.Services.Implementations
                 roles = roleMap.TryGetValue(user.Id, out var r) ? r : new List<string>()
             }).ToList();
 
-            return ServiceResult.Ok(result);
-        }
-
-        public async Task<ServiceResult> GetPendingUsersAsync(int page, int pageSize)
-        {
-            (page, pageSize) = NormalizePaging(page, pageSize);
-
-            var users = await _userManager.Users
-                .Where(u => !u.IsApproved)
-                .OrderByDescending(u => u.CreatedAt)
-                .Skip((page - 1) * pageSize)
-                .Take(pageSize)
-                .ToListAsync();
-
-            var roleMap = await GetRoleMapAsync(users.Select(u => u.Id));
-
-            var result = users.Select(user => (object)new
-            {
-                user.Id,
-                user.FullName,
-                user.Email,
-                studentType = user.StudentType == null ? null : user.StudentType.ToString(),
-                user.StudentCode,
-                user.SchoolName,
-                user.CreatedAt,
-                roles = roleMap.TryGetValue(user.Id, out var r) ? r : new List<string>()
-            }).ToList();
-
-            return ServiceResult.Ok(result);
+            return ServiceResult.Ok(new PagedResult<object>(items, page.Page, page.PageSize, page.Total));
         }
 
         public async Task<ServiceResult> ApproveUserAsync(Guid? actorUserId, Guid userId)
@@ -136,7 +111,7 @@ namespace SEAL.NET.Services.Implementations
             var result = await _userManager.UpdateAsync(user);
 
             if (!result.Succeeded)
-                return ServiceResult.BadRequestBody(result.Errors);
+                return ServiceResult.BadRequest(result.Errors);
 
             await _notificationService.CreateAsync(
                 user.Id,
@@ -165,7 +140,7 @@ namespace SEAL.NET.Services.Implementations
             var result = await _userManager.UpdateAsync(user);
 
             if (!result.Succeeded)
-                return ServiceResult.BadRequestBody(result.Errors);
+                return ServiceResult.BadRequest(result.Errors);
 
             // Invalidate the user's existing JWTs so the rejection takes effect immediately.
             await _userManager.UpdateSecurityStampAsync(user);
@@ -205,7 +180,7 @@ namespace SEAL.NET.Services.Implementations
 
             var result = await _userManager.UpdateAsync(user);
             if (!result.Succeeded)
-                return ServiceResult.BadRequestBody(result.Errors);
+                return ServiceResult.BadRequest(result.Errors);
 
             await _auditLogService.LogAsync(
                 actorUserId,
@@ -238,14 +213,14 @@ namespace SEAL.NET.Services.Implementations
                 {
                     var removeResult = await _userManager.RemoveFromRolesAsync(user, participantRoles);
                     if (!removeResult.Succeeded)
-                        return ServiceResult.BadRequestBody(removeResult.Errors);
+                        return ServiceResult.BadRequest(removeResult.Errors);
                 }
             }
             else if (currentRoles.Any())
             {
                 var removeResult = await _userManager.RemoveFromRolesAsync(user, currentRoles);
                 if (!removeResult.Succeeded)
-                    return ServiceResult.BadRequestBody(removeResult.Errors);
+                    return ServiceResult.BadRequest(removeResult.Errors);
             }
 
             var addResult = currentRoles.Contains(request.Role)
@@ -253,7 +228,7 @@ namespace SEAL.NET.Services.Implementations
                 : await _userManager.AddToRoleAsync(user, request.Role);
 
             if (!addResult.Succeeded)
-                return ServiceResult.BadRequestBody(addResult.Errors);
+                return ServiceResult.BadRequest(addResult.Errors);
 
             // Same reasoning as the request-approval path: an admin promoting someone
             // to Judge here is promoting a department member, not an invited guest.
@@ -297,7 +272,7 @@ namespace SEAL.NET.Services.Implementations
             var result = await _userManager.DeleteAsync(user);
 
             if (!result.Succeeded)
-                return ServiceResult.BadRequestBody(result.Errors);
+                return ServiceResult.BadRequest(result.Errors);
 
             return ServiceResult.OkMessage("User deleted successfully.");
         }
@@ -325,7 +300,7 @@ namespace SEAL.NET.Services.Implementations
 
             var result = await _userManager.CreateAsync(user, tempPassword);
             if (!result.Succeeded)
-                return ServiceResult.BadRequestBody(result.Errors);
+                return ServiceResult.BadRequest(result.Errors);
 
             if (!await _roleManager.RoleExistsAsync("Judge"))
                 await _roleManager.CreateAsync(new IdentityRole<Guid>("Judge"));
@@ -413,7 +388,7 @@ namespace SEAL.NET.Services.Implementations
                         if (!removeResult.Succeeded)
                         {
                             await tx.RollbackAsync();
-                            return ServiceResult.BadRequestBody(removeResult.Errors);
+                            return ServiceResult.BadRequest(removeResult.Errors);
                         }
                     }
 
@@ -423,7 +398,7 @@ namespace SEAL.NET.Services.Implementations
                     if (!addResult.Succeeded)
                     {
                         await tx.RollbackAsync();
-                        return ServiceResult.BadRequestBody(addResult.Errors);
+                        return ServiceResult.BadRequest(addResult.Errors);
                     }
 
                     // Judges granted through the in-house request flow are department
@@ -437,7 +412,7 @@ namespace SEAL.NET.Services.Implementations
                     if (!updateResult.Succeeded)
                     {
                         await tx.RollbackAsync();
-                        return ServiceResult.BadRequestBody(updateResult.Errors);
+                        return ServiceResult.BadRequest(updateResult.Errors);
                     }
 
                     await _userManager.UpdateSecurityStampAsync(user);
@@ -469,7 +444,7 @@ namespace SEAL.NET.Services.Implementations
                 user.RequestedRole = null;
                 var updateResult = await _userManager.UpdateAsync(user);
                 if (!updateResult.Succeeded)
-                    return ServiceResult.BadRequestBody(updateResult.Errors);
+                    return ServiceResult.BadRequest(updateResult.Errors);
 
                 await _notificationService.CreateAsync(
                     user.Id,

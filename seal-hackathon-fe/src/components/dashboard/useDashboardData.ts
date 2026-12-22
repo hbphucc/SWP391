@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/api";
+import { useNotifications } from "@/lib/useNotifications";
 import { useAuth } from "@/components/AuthProvider";
 import { App } from "antd";
 import type {
@@ -43,14 +44,6 @@ interface EventDto {
   endDate: string;
 }
 
-interface NotificationDto {
-  id: string;
-  title: string;
-  message: string;
-  type: string;
-  createdAt: string;
-}
-
 export function useDashboardData() {
   const { message } = App.useApp();
   const { user } = useAuth();
@@ -67,10 +60,7 @@ export function useDashboardData() {
     queryKey: ["events"],
     queryFn: () => apiRequest<EventDto[]>("/Events"),
   });
-  const { data: notifications = [] } = useQuery({
-    queryKey: ["notifications"],
-    queryFn: () => apiRequest<NotificationDto[]>("/notifications"),
-  });
+  const { data: inbox } = useNotifications();
   const { data: rawInvites = [] } = useQuery({
     queryKey: ["team-invitations-received"],
     queryFn: () => apiRequest<InvitationResponse[]>("/teams/invitations/received"),
@@ -145,13 +135,13 @@ export function useDashboardData() {
 
   const activities = useMemo<ActivityItem[]>(
     () =>
-      notifications.slice(0, 6).map((n) => ({
+      (inbox?.items ?? []).slice(0, 6).map((n) => ({
         title: n.title,
         message: n.message,
         time: relativeTime(n.createdAt),
         type: n.type,
       })),
-    [notifications],
+    [inbox],
   );
 
   const receivedInvites = useMemo(

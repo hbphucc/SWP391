@@ -19,15 +19,14 @@ namespace SEAL.NET.Services.Implementations
             _userManager = userManager;
         }
 
-        public async Task<ServiceResult> GetMyNotificationsAsync(Guid? currentUserId)
+        public async Task<ServiceResult> GetMyNotificationsAsync(Guid? currentUserId, PageRequest paging)
         {
             if (currentUserId == null) return ServiceResult.Unauthorized("Invalid authentication token.");
 
-            var notifications = await _context.Notifications
-                .AsNoTracking()
-                .Where(n => n.UserId == currentUserId.Value)
-                .OrderByDescending(n => n.CreatedAt)
-                .Take(20)
+            var mine = _context.Notifications.AsNoTracking().Where(n => n.UserId == currentUserId.Value);
+
+            var page = await mine
+                .OrderByDescending(n => n.CreatedAt).ThenBy(n => n.Id)
                 .Select(n => new
                 {
                     n.Id,
@@ -37,9 +36,16 @@ namespace SEAL.NET.Services.Implementations
                     n.IsRead,
                     n.CreatedAt
                 })
-                .ToListAsync();
+                .ToPageAsync(paging);
 
-            return ServiceResult.Ok(notifications);
+            return ServiceResult.Ok(new
+            {
+                page.Items,
+                page.Page,
+                page.PageSize,
+                page.Total,
+                unread = await mine.CountAsync(n => !n.IsRead)
+            });
         }
 
         public async Task<ServiceResult> MarkAsReadAsync(Guid? currentUserId, Guid notificationId)

@@ -26,12 +26,8 @@ namespace SEAL.NET.Controllers
         }
 
         [HttpGet]
-        public async Task<IActionResult> GetUsers([FromQuery] int page = 1, [FromQuery] int pageSize = 200)
-            => this.ToActionResult(await _adminUserService.GetUsersAsync(page, pageSize));
-
-        [HttpGet("pending")]
-        public async Task<IActionResult> GetPendingUsers([FromQuery] int page = 1, [FromQuery] int pageSize = 200)
-            => this.ToActionResult(await _adminUserService.GetPendingUsersAsync(page, pageSize));
+        public async Task<IActionResult> GetUsers([FromQuery] UserListQuery query)
+            => this.ToActionResult(await _adminUserService.GetUsersAsync(query));
 
         [HttpPut("{userId}/approve")]
         public async Task<IActionResult> ApproveUser(Guid userId)

@@ -2,7 +2,8 @@
 /* eslint-disable @next/next/no-img-element */
 
 import { useState, useRef, useEffect, useContext } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { useNotifications } from "@/lib/useNotifications";
 import { Search, Bell, Menu, Sun, Moon, ChevronDown, Settings, User, LogOut, Languages } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { App, Dropdown } from "antd";
@@ -17,15 +18,6 @@ interface TopBarProps {
   onMenuToggle: () => void;
   sidebarCollapsed: boolean;
 }
-
-type NotificationDto = {
-  id: string;
-  title: string;
-  message: string;
-  type: string;
-  isRead: boolean;
-  createdAt: string;
-};
 
 export default function TopBar({ onMenuToggle, sidebarCollapsed }: TopBarProps) {
   const router = useRouter();
@@ -47,14 +39,12 @@ export default function TopBar({ onMenuToggle, sidebarCollapsed }: TopBarProps) 
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<{ type: string; title: string; link: string }[]>([]);
   const searchRef = useRef<HTMLDivElement>(null);
-  // Shares the ["notifications"] cache with the notifications page, so marking
-  // items read there refreshes this badge automatically (same query key).
-  const { data: notifications = [], refetch: loadNotifications } = useQuery({
-    queryKey: ["notifications"],
-    queryFn: () => apiRequest<NotificationDto[]>("/notifications"),
-  });
+  const queryClient = useQueryClient();
+  const { data: inbox } = useNotifications();
+  const notifications = inbox?.items ?? [];
+  const unreadCount = inbox?.unread ?? 0;
+  const loadNotifications = () => queryClient.invalidateQueries({ queryKey: ["notifications"] });
   const [language, setLanguage] = useState("en");
-  const unreadCount = notifications.filter((n) => !n.isRead).length;
   const searchEventsRef = useRef<{ eventId: string; eventName: string }[] | null>(null);
   const latestQueryRef = useRef("");
 

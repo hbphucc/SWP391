@@ -1,9 +1,10 @@
 "use client";
-import { useState, useEffect, useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useState, useEffect } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Download, FileText, RotateCcw, Search, Shield } from "lucide-react";
 import { App, Table, Tag, Input } from "antd";
-import { apiRequest, fetchCurrentUser } from "@/lib/api";
+import { apiRequest, fetchCurrentUser, type Paged } from "@/lib/api";
+import { useDebounced } from "@/lib/useDebounced";
 
 interface AuditLogItem {
   id: string;
@@ -17,14 +18,33 @@ interface AuditLogItem {
   createdAt: string;
 }
 
+const PAGE_SIZE = 20;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Start of the chosen period, or null for any time. */
+function periodStart(period: string): string | null {
+  if (period === "today") return new Date(new Date().setHours(0, 0, 0, 0)).toISOString();
+  if (period === "7days") return new Date(Date.now() - 7 * DAY_MS).toISOString();
+  if (period === "30days") return new Date(Date.now() - 30 * DAY_MS).toISOString();
+  return null;
+}
+
+/** Spreadsheets run cells that start with these characters, and names come from users. */
+function csvCell(value: string | null) {
+  const text = value ?? "";
+  return `"${(/^[=+\-@\t\r]/.test(text) ? `'${text}` : text).replaceAll("\"", "\"\"")}"`;
+}
+
 export default function AuditLogsPage() {
   const { message } = App.useApp();
+  const [page, setPage] = useState(1);
   const [searchText, setSearchText] = useState("");
   const [actionFilter, setActionFilter] = useState("all");
   const [entityFilter, setEntityFilter] = useState("all");
-  const [actorFilter, setActorFilter] = useState("all");
   const [dateFilter, setDateFilter] = useState("all");
-  const [filterNow, setFilterNow] = useState(() => Date.now());
+  const [from, setFrom] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const search = useDebounced(searchText.trim());
 
   // Gate the page on the current user's Admin role; on error the user stays non-admin.
   const { data: currentUser, isLoading: authLoading } = useQuery({
@@ -34,14 +54,31 @@ export default function AuditLogsPage() {
   const isAdmin = currentUser?.roles.includes("Admin") ?? false;
   const authChecked = !authLoading;
 
+  const logsUrl = (pageNumber: number, pageSize: number) => {
+    const params = new URLSearchParams({ page: String(pageNumber), pageSize: String(pageSize) });
+    if (search) params.set("search", search);
+    if (actionFilter !== "all") params.set("action", actionFilter);
+    if (entityFilter !== "all") params.set("entityType", entityFilter);
+    if (from) params.set("from", from);
+    return `/admin/audit-logs?${params}`;
+  };
+
   const {
-    data: logs = [],
+    data: logPage,
     isFetching: loading,
     error: logsError,
     refetch: loadLogs,
   } = useQuery({
-    queryKey: ["audit-logs"],
-    queryFn: () => apiRequest<AuditLogItem[]>("/admin/audit-logs"),
+    queryKey: ["audit-logs", logsUrl(page, PAGE_SIZE)],
+    queryFn: () => apiRequest<Paged<AuditLogItem>>(logsUrl(page, PAGE_SIZE)),
+    enabled: isAdmin,
+    placeholderData: keepPreviousData,
+  });
+  const total = logPage?.total ?? 0;
+
+  const { data: filterOptions } = useQuery({
+    queryKey: ["audit-log-filters"],
+    queryFn: () => apiRequest<{ actions: string[]; entityTypes: string[] }>("/admin/audit-logs/filters"),
     enabled: isAdmin,
   });
 
@@ -49,80 +86,54 @@ export default function AuditLogsPage() {
     if (logsError) message.error(logsError instanceof Error ? logsError.message : "Could not load audit logs.");
   }, [logsError, message]);
 
-  const filteredLogs = useMemo(() => {
-    const query = searchText.toLowerCase();
-    return logs.filter((log) => {
-      if (actionFilter !== "all" && log.action !== actionFilter) return false;
-      if (entityFilter !== "all" && (log.entityType ?? "System") !== entityFilter) return false;
-      if (actorFilter !== "all" && (log.actorEmail ?? log.actorName ?? "System / Guest") !== actorFilter) return false;
-
-      if (dateFilter !== "all") {
-        const createdAt = new Date(log.createdAt).getTime();
-        const startOfToday = new Date();
-        startOfToday.setHours(0, 0, 0, 0);
-
-        if (dateFilter === "today" && createdAt < startOfToday.getTime()) return false;
-        if (dateFilter === "7days" && filterNow - createdAt > 7 * 24 * 60 * 60 * 1000) return false;
-        if (dateFilter === "30days" && filterNow - createdAt > 30 * 24 * 60 * 60 * 1000) return false;
-      }
-
-      if (!query.trim()) return true;
-
-      return (
-        log.action.toLowerCase().includes(query) ||
-        (log.actorName && log.actorName.toLowerCase().includes(query)) ||
-        (log.actorEmail && log.actorEmail.toLowerCase().includes(query)) ||
-        (log.description && log.description.toLowerCase().includes(query)) ||
-        (log.entityType && log.entityType.toLowerCase().includes(query))
-      );
-    });
-  }, [actionFilter, actorFilter, dateFilter, entityFilter, filterNow, logs, searchText]);
-
-  const actionOptions = useMemo(
-    () => Array.from(new Set(logs.map((log) => log.action))).sort((a, b) => a.localeCompare(b)),
-    [logs]
-  );
-
-  const entityOptions = useMemo(
-    () => Array.from(new Set(logs.map((log) => log.entityType ?? "System"))).sort((a, b) => a.localeCompare(b)),
-    [logs]
-  );
-
-  const actorOptions = useMemo(
-    () => Array.from(new Set(logs.map((log) => log.actorEmail ?? log.actorName ?? "System / Guest"))).sort((a, b) => a.localeCompare(b)),
-    [logs]
-  );
-
-  const hasFilters = searchText.trim() || actionFilter !== "all" || entityFilter !== "all" || actorFilter !== "all" || dateFilter !== "all";
+  const hasFilters = searchText.trim() || actionFilter !== "all" || entityFilter !== "all" || dateFilter !== "all";
 
   const clearFilters = () => {
     setSearchText("");
     setActionFilter("all");
     setEntityFilter("all");
-    setActorFilter("all");
     setDateFilter("all");
+    setFrom(null);
+    setPage(1);
   };
 
-  const exportCsv = () => {
-    const headers = ["Time", "Actor", "Email", "Action", "Target Type", "Target Id", "Details"];
-    const escapeCell = (value: string | null) => `"${(value ?? "").replaceAll("\"", "\"\"")}"`;
-    const rows = filteredLogs.map((log) => [
-      new Date(log.createdAt).toLocaleString(),
-      log.actorName ?? "System / Guest",
-      log.actorEmail ?? "",
-      log.action,
-      log.entityType ?? "",
-      log.entityId ?? "",
-      log.description,
-    ].map(escapeCell).join(","));
+  /** Everything that matches the filters, not only the page on screen. */
+  const fetchAllMatching = async () => {
+    // Keyed by id: a row logged meanwhile pushes older ones onto the next page.
+    const found = new Map<string, AuditLogItem>();
+    for (let pageNumber = 1; ; pageNumber++) {
+      const batch = await apiRequest<Paged<AuditLogItem>>(logsUrl(pageNumber, 200));
+      batch.items.forEach((log) => found.set(log.id, log));
+      if (batch.items.length < batch.pageSize) return [...found.values()];
+    }
+  };
 
-    const blob = new Blob([[headers.join(","), ...rows].join("\n")], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `audit-logs-${new Date().toISOString().slice(0, 10)}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+  const exportCsv = async () => {
+    setExporting(true);
+    try {
+      const headers = ["Time", "Actor", "Email", "Action", "Target Type", "Target Id", "Details"];
+      const rows = (await fetchAllMatching()).map((log) => [
+        new Date(log.createdAt).toLocaleString(),
+        log.actorName ?? "System / Guest",
+        log.actorEmail,
+        log.action,
+        log.entityType,
+        log.entityId,
+        log.description,
+      ].map(csvCell).join(","));
+
+      const blob = new Blob([[headers.join(","), ...rows].join("\n")], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `audit-logs-${new Date().toISOString().slice(0, 10)}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : "Could not export audit logs.");
+    } finally {
+      setExporting(false);
+    }
   };
 
   const columns = [
@@ -214,8 +225,8 @@ export default function AuditLogsPage() {
           <button className="btn btn-secondary btn-icon" onClick={() => loadLogs()} disabled={loading} title="Refresh logs">
             <RotateCcw size={15} />
           </button>
-          <button className="btn btn-secondary" onClick={exportCsv} disabled={filteredLogs.length === 0}>
-            <Download size={15} /> Export CSV
+          <button className="btn btn-secondary" onClick={exportCsv} disabled={total === 0 || exporting}>
+            <Download size={15} /> {exporting ? "Exporting…" : "Export CSV"}
           </button>
         </div>
       </div>
@@ -225,28 +236,26 @@ export default function AuditLogsPage() {
           prefix={<Search size={16} style={{ color: "var(--color-text-3)" }} />}
           placeholder="Search action, actor, details..."
           value={searchText}
-          onChange={(e) => setSearchText(e.target.value)}
+          maxLength={100}
+          onChange={(e) => { setSearchText(e.target.value); setPage(1); }}
           style={{ flex: "1 1 260px" }}
           allowClear
         />
-        <select className="form-input" value={actionFilter} onChange={(event) => setActionFilter(event.target.value)} style={{ flex: "0 1 190px" }}>
+        <select className="form-input" value={actionFilter} onChange={(event) => { setActionFilter(event.target.value); setPage(1); }} style={{ flex: "0 1 190px" }}>
           <option value="all">All actions</option>
-          {actionOptions.map((action) => <option key={action} value={action}>{action}</option>)}
+          {filterOptions?.actions.map((action) => <option key={action} value={action}>{action}</option>)}
         </select>
-        <select className="form-input" value={entityFilter} onChange={(event) => setEntityFilter(event.target.value)} style={{ flex: "0 1 170px" }}>
+        <select className="form-input" value={entityFilter} onChange={(event) => { setEntityFilter(event.target.value); setPage(1); }} style={{ flex: "0 1 170px" }}>
           <option value="all">All targets</option>
-          {entityOptions.map((entity) => <option key={entity} value={entity}>{entity}</option>)}
-        </select>
-        <select className="form-input" value={actorFilter} onChange={(event) => setActorFilter(event.target.value)} style={{ flex: "0 1 220px" }}>
-          <option value="all">All actors</option>
-          {actorOptions.map((actor) => <option key={actor} value={actor}>{actor}</option>)}
+          {filterOptions?.entityTypes.map((entity) => <option key={entity} value={entity}>{entity}</option>)}
         </select>
         <select
           className="form-input"
           value={dateFilter}
           onChange={(event) => {
             setDateFilter(event.target.value);
-            setFilterNow(Date.now());
+            setFrom(periodStart(event.target.value));
+            setPage(1);
           }}
           style={{ flex: "0 1 150px" }}
         >
@@ -260,17 +269,17 @@ export default function AuditLogsPage() {
             Clear filters
           </button>
         )}
-        <span className="badge badge-neutral">{filteredLogs.length} logs</span>
+        <span className="badge badge-neutral">{total} logs</span>
       </div>
 
       <div className="card">
         <Table
           className="custom-antd-table"
-          dataSource={filteredLogs}
+          dataSource={logPage?.items ?? []}
           columns={columns}
           rowKey="id"
           loading={loading}
-          pagination={{ pageSize: 15, showSizeChanger: false }}
+          pagination={{ current: page, pageSize: PAGE_SIZE, total, showSizeChanger: false, onChange: setPage }}
         />
       </div>
     </div>

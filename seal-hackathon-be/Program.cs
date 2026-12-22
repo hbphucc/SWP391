@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
@@ -200,9 +201,8 @@ builder.Services.AddRateLimiter(options =>
 
     options.OnRejected = async (context, cancellationToken) =>
     {
-        context.HttpContext.Response.ContentType = "application/json";
-        await context.HttpContext.Response.WriteAsync(
-            "{\"message\":\"Too many attempts. Wait a minute and try again.\"}",
+        await context.HttpContext.Response.WriteAsJsonAsync(
+            new ApiError("TooManyRequests", "Too many attempts. Wait a minute and try again."),
             cancellationToken);
     };
 });
@@ -222,6 +222,23 @@ builder.Services.AddCors(options =>
 });
 
 builder.Services.AddControllers()
+    .ConfigureApiBehaviorOptions(options =>
+    {
+        // Leaves empty 4xx responses empty, so UseStatusCodePages below gives them the
+        // same body as everything else.
+        options.SuppressMapClientErrors = true;
+        options.InvalidModelStateResponseFactory = context =>
+        {
+            var errors = context.ModelState
+                .Where(entry => entry.Value!.Errors.Count > 0)
+                .ToDictionary(
+                    entry => entry.Key,
+                    entry => entry.Value!.Errors.Select(e => e.ErrorMessage).ToArray());
+
+            return new BadRequestObjectResult(new ApiError(
+                "ValidationFailed", string.Join(" ", errors.Values.SelectMany(m => m)), errors));
+        };
+    })
     .AddJsonOptions(options =>
     {
         options.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
@@ -279,18 +296,21 @@ app.Use(async (context, next) =>
         if (context.Response.HasStarted)
             throw;
 
-        context.Response.ContentType = "application/json";
         context.Response.StatusCode = StatusCodes.Status500InternalServerError;
 
-        var env = context.RequestServices.GetRequiredService<IWebHostEnvironment>();
-        var response = new
+        await context.Response.WriteAsJsonAsync(ApiError.FromStatus(context.Response.StatusCode) with
         {
-            message = env.IsDevelopment() ? ex.ToString() : "An unexpected error occurred. Please contact support.",
-            traceId = traceId
-        };
-
-        await context.Response.WriteAsJsonAsync(response);
+            Details = app.Environment.IsDevelopment() ? ex.ToString() : null,
+            TraceId = traceId
+        });
     }
+});
+
+// Refusals that come without a body: not signed in, wrong role, unknown route.
+app.UseStatusCodePages(context =>
+{
+    var response = context.HttpContext.Response;
+    return response.WriteAsJsonAsync(ApiError.FromStatus(response.StatusCode));
 });
 
 using (var scope = app.Services.CreateScope())
@@ -423,3 +443,6 @@ static bool IsTransientNetworkFailure(Exception ex)
     }
     return false;
 }
+
+/// <summary>Lets the tests start the real application.</summary>
+public partial class Program;

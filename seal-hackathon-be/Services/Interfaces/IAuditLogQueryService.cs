@@ -1,3 +1,4 @@
+using SEAL.NET.DTOs.Audit;
 using SEAL.NET.Services.Common;
 
 namespace SEAL.NET.Services.Interfaces
@@ -8,6 +9,7 @@ namespace SEAL.NET.Services.Interfaces
     /// </summary>
     public interface IAuditLogQueryService
     {
-        Task<ServiceResult> GetAuditLogsAsync();
+        Task<ServiceResult> GetAuditLogsAsync(AuditLogQuery query);
+        Task<ServiceResult> GetFilterOptionsAsync();
     }
 }

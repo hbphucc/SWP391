@@ -23,6 +23,14 @@ export type CurrentUser = {
   avatarUrl?: string | null;
 };
 
+/** One page of a list that keeps growing. */
+export type Paged<T> = {
+  items: T[];
+  page: number;
+  pageSize: number;
+  total: number;
+};
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -69,38 +77,11 @@ async function parseResponse<T>(response: Response): Promise<T> {
     let message = `Request failed with status ${response.status}`;
     let code: string | undefined;
 
-    if (Array.isArray(data)) {
-      const descriptions = data
-        .map((item) => (isRecord(item) && typeof item.description === "string" ? item.description : ""))
-        .filter(Boolean)
-        .join(", ");
-
-      if (descriptions) {
-        message = descriptions;
-      }
-    } else if (isRecord(data)) {
-      if (typeof data.message === "string") {
-        message = data.message;
-      } else if (isRecord(data.errors)) {
-        const errorMsgs: string[] = [];
-        for (const [key, val] of Object.entries(data.errors)) {
-          if (Array.isArray(val)) {
-            errorMsgs.push(`${key}: ${val.join(", ")}`);
-          } else if (typeof val === "string") {
-            errorMsgs.push(`${key}: ${val}`);
-          }
-        }
-        if (errorMsgs.length > 0) {
-          message = errorMsgs.join(" | ");
-        } else if (typeof data.title === "string") {
-          message = data.title;
-        }
-      } else if (typeof data.title === "string") {
-        message = data.title;
-      }
-      if (typeof data.code === "string") {
-        code = data.code;
-      }
+    // Every failure from the API is { code, message, details?, traceId? }. Anything
+    // else came from a proxy in front of it, so only the message is worth trying.
+    if (isRecord(data)) {
+      if (typeof data.message === "string") message = data.message;
+      if (typeof data.code === "string") code = data.code;
     }
 
     throw new ApiError(message, response.status, code);
@@ -164,11 +145,7 @@ export async function apiDownload(path: string): Promise<Blob> {
     credentials: "include",
   });
 
-  if (!response.ok) {
-    throw new ApiError(`Download failed with status ${response.status}`, response.status);
-  }
-
-  return response.blob();
+  return response.ok ? response.blob() : parseResponse<never>(response);
 }
 
 export function resolveApiUrl(path?: string | null): string | null {

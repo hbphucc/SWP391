@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using SEAL.NET.DTOs.Event;
 using SEAL.NET.Services.Interfaces;
 using System.Security.Claims;
+using SEAL.NET.Services.Common;
 
 namespace SEAL.NET.Controllers
 {
@@ -40,7 +41,7 @@ namespace SEAL.NET.Controllers
         {
             var includeNonPublic = User.IsInRole("Admin") || User.IsInRole("Judge") || User.IsInRole("Mentor");
             var result = await _eventService.GetEventByIdAsync(id, includeNonPublic);
-            if (result == null) return NotFound(new { message = "Event not found." });
+            if (result == null) return this.ToActionResult(ServiceResult.NotFound("Event not found."));
             return Ok(result);
         }
 
@@ -53,12 +54,12 @@ namespace SEAL.NET.Controllers
 
             // Validate that the user actually has the role they are requesting
             if (role != "Mentor" && role != "Judge")
-                return BadRequest(new { message = "Invalid role." });
+                return this.ToActionResult(ServiceResult.BadRequest("Invalid role."));
             if (!User.IsInRole(role))
                 return Forbid();
 
             var result = await _eventService.RegisterForEventAsync(id, actorId.Value, role);
-            if (!result.Success) return BadRequest(new { message = result.Message });
+            if (!result.Success) return this.ToActionResult(ServiceResult.BadRequest(result.Message));
 
             await _auditLogService.LogAsync(
                 actorId,
@@ -85,7 +86,7 @@ namespace SEAL.NET.Controllers
         public async Task<IActionResult> CreateEvent([FromBody] CreateEventRequest request)
         {
             var result = await _eventService.CreateEventAsync(request);
-            if (!result.Success) return BadRequest(new { message = result.Message });
+            if (!result.Success) return this.ToActionResult(ServiceResult.BadRequest(result.Message));
             await _auditLogService.LogAsync(
                 GetActorUserId(),
                 "create_event",
@@ -100,7 +101,7 @@ namespace SEAL.NET.Controllers
         public async Task<IActionResult> UpdateEvent(Guid id, [FromBody] UpdateEventRequest request)
         {
             var result = await _eventService.UpdateEventAsync(id, request);
-            if (!result.Success) return BadRequest(new { message = result.Message });
+            if (!result.Success) return this.ToActionResult(ServiceResult.BadRequest(result.Message));
             await _auditLogService.LogAsync(
                 GetActorUserId(),
                 "update_event",
@@ -115,7 +116,7 @@ namespace SEAL.NET.Controllers
         public async Task<IActionResult> DeleteEvent(Guid id)
         {
             var result = await _eventService.DeleteEventAsync(id);
-            if (!result.Success) return BadRequest(new { message = result.Message });
+            if (!result.Success) return this.ToActionResult(ServiceResult.BadRequest(result.Message));
             await _auditLogService.LogAsync(
                 GetActorUserId(),
                 "delete_event",
@@ -131,7 +132,7 @@ namespace SEAL.NET.Controllers
         {
             var actorId = GetActorUserId();
             var result = await _eventService.PublishEventAsync(id, actorId ?? Guid.Empty);
-            if (!result.Success) return BadRequest(new { message = result.Message });
+            if (!result.Success) return this.ToActionResult(ServiceResult.BadRequest(result.Message));
 
             await _auditLogService.LogAsync(
                 actorId,
@@ -148,7 +149,7 @@ namespace SEAL.NET.Controllers
         {
             var actorId = GetActorUserId();
             var result = await _eventService.StartEventAsync(id, actorId ?? Guid.Empty);
-            if (!result.Success) return BadRequest(new { message = result.Message });
+            if (!result.Success) return this.ToActionResult(ServiceResult.BadRequest(result.Message));
 
             await _auditLogService.LogAsync(
                 actorId,
@@ -165,7 +166,7 @@ namespace SEAL.NET.Controllers
         {
             var actorId = GetActorUserId();
             var result = await _eventService.CompleteEventAsync(id, actorId ?? Guid.Empty);
-            if (!result.Success) return BadRequest(new { message = result.Message });
+            if (!result.Success) return this.ToActionResult(ServiceResult.BadRequest(result.Message));
 
             await _auditLogService.LogAsync(
                 actorId,
@@ -182,7 +183,7 @@ namespace SEAL.NET.Controllers
         {
             var actorId = GetActorUserId();
             var result = await _eventService.CancelEventAsync(id, actorId ?? Guid.Empty, request?.Reason);
-            if (!result.Success) return BadRequest(new { message = result.Message });
+            if (!result.Success) return this.ToActionResult(ServiceResult.BadRequest(result.Message));
 
             await _auditLogService.LogAsync(
                 actorId,

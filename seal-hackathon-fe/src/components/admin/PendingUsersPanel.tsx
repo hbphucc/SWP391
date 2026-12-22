@@ -12,13 +12,15 @@ export interface BackendUser {
 }
 
 interface PendingUsersPanelProps {
+  /** The newest few; `total` counts everyone waiting. */
   users: BackendUser[];
+  total: number;
   loading: boolean;
   busyAction: string | null;
   onAction: (id: string, action: "approve" | "reject") => void;
 }
 
-function PendingUsersPanel({ users, loading, busyAction, onAction }: PendingUsersPanelProps) {
+function PendingUsersPanel({ users, total, loading, busyAction, onAction }: PendingUsersPanelProps) {
   return (
     <div className="section" style={{ marginBottom: "2rem" }}>
       <div className="section-header">
@@ -35,7 +37,7 @@ function PendingUsersPanel({ users, loading, busyAction, onAction }: PendingUser
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
-          {users.slice(0, 5).map((u) => (
+          {users.map((u) => (
             <div key={u.id} className="glass-card" style={{ display: "flex", alignItems: "center", gap: "1rem", padding: "0.85rem 1.25rem", flexWrap: "wrap" }}>
               <div style={{ flex: "1 1 200px", minWidth: 0 }}>
                 <div style={{ fontWeight: 700, fontSize: "0.9rem", color: "var(--color-text-1)" }}>{u.fullName}</div>
@@ -55,9 +57,9 @@ function PendingUsersPanel({ users, loading, busyAction, onAction }: PendingUser
               </div>
             </div>
           ))}
-          {users.length > 5 && (
+          {total > users.length && (
             <Link href="/admin/users" style={{ fontSize: "0.82rem" }}>
-              +{users.length - 5} more pending users →
+              +{total - users.length} more pending users →
             </Link>
           )}
         </div>

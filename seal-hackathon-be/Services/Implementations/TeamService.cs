@@ -172,7 +172,7 @@ namespace SEAL.NET.Services.Implementations
             catch (Exception ex) when (PostgresErrors.IsSerializationFailure(ex))
             {
                 _logger.LogWarning(ex, "Creating a team for leader {LeaderId} kept clashing with other requests.", leaderId);
-                return ServiceResult.Conflict("Concurrent update", "Could not complete the request due to a concurrent change. Please try again.");
+                return ServiceResult.ConcurrentUpdate();
             }
             catch (DbUpdateException ex) when (PostgresErrors.IsUniqueViolation(ex))
             {
@@ -293,15 +293,13 @@ namespace SEAL.NET.Services.Implementations
 
             var unapprovedUsers = await _context.Users
                 .Where(u => allMemberIds.Contains(u.Id) && !u.IsApproved)
-                .Select(u => u.Email)
+                .Select(u => u.FullName)
                 .ToListAsync();
 
             if (unapprovedUsers.Any())
-                return (ServiceResult.BadRequestBody(new
-                {
-                    message = "One or more members' accounts are disabled or not allowed to access.",
-                    users = unapprovedUsers
-                }), null, []);
+                return (ServiceResult.BadRequest(
+                    "One or more members' accounts are disabled or not allowed to access.",
+                    new { users = unapprovedUsers }), null, []);
 
             var categoryIdsInSameEvent = await _context.Categories
                 .Where(c => c.EventId == eventId)
@@ -316,17 +314,15 @@ namespace SEAL.NET.Services.Implementations
                 .Select(tm => new
                 {
                     tm.UserId,
-                    tm.User!.Email,
+                    tm.User!.FullName,
                     tm.Team!.TeamName
                 })
                 .ToListAsync();
 
             if (alreadyJoined.Any())
-                return (ServiceResult.BadRequestBody(new
-                {
-                    message = "One or more members already joined a team in this event.",
-                    users = alreadyJoined
-                }), null, []);
+                return (ServiceResult.BadRequest(
+                    "One or more members already joined a team in this event.",
+                    new { users = alreadyJoined }), null, []);
 
             var duplicateTeamName = await _context.Teams.AnyAsync(t =>
                 t.CategoryId == request.CategoryId &&
@@ -903,7 +899,7 @@ namespace SEAL.NET.Services.Implementations
             catch (Exception ex) when (PostgresErrors.IsSerializationFailure(ex))
             {
                 _logger.LogWarning(ex, "Adding a member to team {TeamId} kept clashing with other requests.", teamId);
-                return ServiceResult.Conflict("Concurrent update", "Could not complete the request due to a concurrent change. Please try again.");
+                return ServiceResult.ConcurrentUpdate();
             }
 
             // Sent after the commit, so a rolled-back attempt never notifies anyone.

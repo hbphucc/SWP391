@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using SEAL.NET.Data;
 using SEAL.NET.Models.Enums;
+using SEAL.NET.Services.Common;
 
 namespace SEAL.NET.Controllers
 {
@@ -35,7 +36,7 @@ namespace SEAL.NET.Controllers
         {
             var eventExists = await _context.Events.AnyAsync(e => e.EventId == eventId);
             if (!eventExists)
-                return NotFound(new { message = "Event not found." });
+                return this.ToActionResult(ServiceResult.NotFound("Event not found."));
 
             var rounds = await _context.Rounds
                 .Where(r => r.EventId == eventId)

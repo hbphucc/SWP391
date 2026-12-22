@@ -70,7 +70,7 @@ namespace SEAL.NET.Services.Implementations
                     out var languagesCsv,
                     out var languagesError))
             {
-                return ServiceResult.BadRequestBody(new { message = languagesError });
+                return ServiceResult.BadRequest(languagesError!);
             }
 
             if (string.IsNullOrWhiteSpace(languagesCsv))
@@ -117,7 +117,7 @@ namespace SEAL.NET.Services.Implementations
 
             var result = await _userManager.CreateAsync(user, model.Password);
             if (!result.Succeeded)
-                return ServiceResult.BadRequestBody(result.Errors);
+                return ServiceResult.BadRequest(result.Errors);
 
             if (!await _roleManager.RoleExistsAsync("Member"))
                 await _roleManager.CreateAsync(new IdentityRole<Guid>("Member"));
@@ -210,7 +210,7 @@ namespace SEAL.NET.Services.Implementations
                     var createResult = await _userManager.CreateAsync(user);
                     if (!createResult.Succeeded)
                     {
-                        return ServiceResult.BadRequestBody(createResult.Errors);
+                        return ServiceResult.BadRequest(createResult.Errors);
                     }
 
                     if (!await _roleManager.RoleExistsAsync("Member"))
@@ -323,7 +323,7 @@ namespace SEAL.NET.Services.Implementations
 
             if (!DeveloperProfileOptions.TryNormalizeLanguages(request.ProgrammingLanguages, out var languagesCsv, out var languagesError))
             {
-                return ServiceResult.BadRequestBody(new { message = languagesError });
+                return ServiceResult.BadRequest(languagesError!);
             }
 
             user.FullName = request.FullName.Trim();
@@ -334,7 +334,7 @@ namespace SEAL.NET.Services.Implementations
 
             var result = await _userManager.UpdateAsync(user);
             if (!result.Succeeded)
-                return ServiceResult.BadRequestBody(result.Errors);
+                return ServiceResult.BadRequest(result.Errors);
 
             var roles = await _userManager.GetRolesAsync(user);
 
@@ -396,7 +396,7 @@ namespace SEAL.NET.Services.Implementations
                     if (!result.Succeeded)
                     {
                         await transaction.RollbackAsync();
-                        return ServiceResult.BadRequestBody(result.Errors);
+                        return ServiceResult.BadRequest(result.Errors);
                     }
 
                     await transaction.CommitAsync();
@@ -493,7 +493,7 @@ namespace SEAL.NET.Services.Implementations
 
             var result = await _userManager.UpdateAsync(user);
             if (!result.Succeeded)
-                return ServiceResult.BadRequestBody(result.Errors);
+                return ServiceResult.BadRequest(result.Errors);
 
             return ServiceResult.Ok(new
             {
@@ -513,7 +513,7 @@ namespace SEAL.NET.Services.Implementations
 
             var result = await _userManager.ChangePasswordAsync(user, request.CurrentPassword, request.NewPassword);
             if (!result.Succeeded)
-                return ServiceResult.BadRequestBody(result.Errors);
+                return ServiceResult.BadRequest(result.Errors);
 
             // ChangePasswordAsync rotates the SecurityStamp, which invalidates every existing
             // token for this user. Re-issue this browser's auth cookie with the new stamp.
@@ -596,7 +596,7 @@ namespace SEAL.NET.Services.Implementations
             var result = await _userManager.ResetPasswordAsync(user, resetToken, model.NewPassword);
 
             if (!result.Succeeded)
-                return ServiceResult.BadRequestBody(result.Errors);
+                return ServiceResult.BadRequest(result.Errors);
 
             await ClearPasswordResetOtpAsync(user);
 
@@ -721,7 +721,7 @@ namespace SEAL.NET.Services.Implementations
             user.RequestedRole = role;
             var result = await _userManager.UpdateAsync(user);
             if (!result.Succeeded)
-                return ServiceResult.BadRequestBody(result.Errors);
+                return ServiceResult.BadRequest(result.Errors);
 
             return ServiceResult.OkMessage($"Role request for {role} submitted successfully.");
         }

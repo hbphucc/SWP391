@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using SEAL.NET.DTOs.Audit;
 using SEAL.NET.Services.Common;
 using SEAL.NET.Services.Interfaces;
 
@@ -18,7 +19,11 @@ namespace SEAL.NET.Controllers
         }
 
         [HttpGet]
-        public async Task<IActionResult> GetAuditLogs()
-            => this.ToActionResult(await _auditLogQueryService.GetAuditLogsAsync());
+        public async Task<IActionResult> GetAuditLogs([FromQuery] AuditLogQuery query)
+            => this.ToActionResult(await _auditLogQueryService.GetAuditLogsAsync(query));
+
+        [HttpGet("filters")]
+        public async Task<IActionResult> GetFilterOptions()
+            => this.ToActionResult(await _auditLogQueryService.GetFilterOptionsAsync());
     }
 }

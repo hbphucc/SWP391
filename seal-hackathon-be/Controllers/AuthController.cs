@@ -56,7 +56,7 @@ namespace SEAL.NET.Controllers
         public async Task<IActionResult> UpdateAvatar(IFormFile file)
         {
             if (file == null || file.Length == 0)
-                return BadRequest(new { message = "No file uploaded." });
+                return this.ToActionResult(ServiceResult.BadRequest("No file uploaded."));
 
             using var stream = file.OpenReadStream();
             return this.ToActionResult(await _authService.UpdateAvatarAsync(

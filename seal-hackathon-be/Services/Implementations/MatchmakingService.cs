@@ -369,12 +369,12 @@ namespace SEAL.NET.Services.Implementations
                     _logger.LogWarning(ex,
                         "Serialization conflict accepting invitation {InvitationId} for user {UserId} persisted after {MaxAttempts} attempts; returning conflict.",
                         id, currentUserId, maxAttempts);
-                    return ServiceResult.Conflict("Concurrent update", "Could not complete the request due to a concurrent change. Please try again.");
+                    return ServiceResult.ConcurrentUpdate();
                 }
             }
 
             // Unreachable: the loop returns or throws on the final attempt.
-            return ServiceResult.Conflict("Concurrent update", "Could not complete the request due to a concurrent change. Please try again.");
+            return ServiceResult.ConcurrentUpdate();
         }
 
         private async Task<ServiceResult> AcceptInvitationCoreAsync(Guid currentUserId, Guid id)

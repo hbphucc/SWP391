@@ -10,7 +10,7 @@ namespace SEAL.NET.Services.Interfaces
     /// </summary>
     public interface INotificationInboxService
     {
-        Task<ServiceResult> GetMyNotificationsAsync(Guid? currentUserId);
+        Task<ServiceResult> GetMyNotificationsAsync(Guid? currentUserId, PageRequest paging);
         Task<ServiceResult> MarkAsReadAsync(Guid? currentUserId, Guid notificationId);
         Task<ServiceResult> MarkAllAsReadAsync(Guid? currentUserId);
         Task<ServiceResult> BroadcastAsync(BroadcastNotificationRequest request);
