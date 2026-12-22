@@ -1,0 +1,53 @@
+name: Security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # New advisories appear without anyone touching the code.
+  schedule:
+    - cron: "0 1 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  packages:
+    name: Vulnerable packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: .NET
+        # The command exits 0 even when it finds something, so its output decides.
+        run: |
+          dotnet restore seal-hackathon-be.Tests/SEAL.NET.Tests.csproj
+          for project in seal-hackathon-be/SEAL.NET.csproj seal-hackathon-be.Tests/SEAL.NET.Tests.csproj; do
+            dotnet list "$project" package --vulnerable --include-transitive | tee report.txt
+            if ! grep -q "has no vulnerable packages" report.txt; then
+              echo "::error::Vulnerable packages, or no report, for $project"
+              exit 1
+            fi
+          done
+      - name: npm
+        if: ${{ !cancelled() }}
+        working-directory: seal-hackathon-fe
+        run: npm audit --audit-level=high
+
+  secrets:
+    name: Leaked secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A secret removed in a later commit is still public in the history.
+          fetch-depth: 0
+      - run: docker run --rm -v "$PWD:/repo:ro" zricethezav/gitleaks:v8.24.3 git /repo --redact --no-banner -v

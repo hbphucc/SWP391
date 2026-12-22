@@ -20,5 +20,8 @@ ENV DOTNET_hostBuilder__reloadConfigOnChange=false
 
 COPY --from=build /app/publish ./
 
+# The app writes no files, so it has no need for root.
+USER $APP_UID
+
 EXPOSE 8080
 ENTRYPOINT ["sh", "-c", "dotnet SEAL.NET.dll --urls http://0.0.0.0:${PORT:-8080}"]

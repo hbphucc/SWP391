@@ -82,6 +82,8 @@ async function parseResponse<T>(response: Response): Promise<T> {
     if (isRecord(data)) {
       if (typeof data.message === "string") message = data.message;
       if (typeof data.code === "string") code = data.code;
+      // Only unexpected failures carry an id. It finds the matching server logs.
+      if (typeof data.traceId === "string") message += ` (reference: ${data.traceId})`;
     }
 
     throw new ApiError(message, response.status, code);

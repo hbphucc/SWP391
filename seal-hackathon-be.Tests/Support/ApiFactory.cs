@@ -8,7 +8,7 @@ using SEAL.NET.Models.Entities;
 namespace SEAL.NET.Tests.Support;
 
 /// <summary>Runs the real application, middleware included, against a test database.</summary>
-public sealed class ApiFactory(string connectionString) : WebApplicationFactory<Program>
+public sealed class ApiFactory(string connectionString, Action<IWebHostBuilder>? configure = null) : WebApplicationFactory<Program>
 {
     private const string Origin = "https://seal.example.com";
     private const string Password = "Test-password-1";
@@ -23,6 +23,7 @@ public sealed class ApiFactory(string connectionString) : WebApplicationFactory<
         builder.UseSetting("Jwt:ExpireDays", "1");
         builder.UseSetting("Cors:AllowedOrigins:0", Origin);
         builder.UseSetting("AdminBootstrap:Enabled", "false");
+        configure?.Invoke(builder);
     }
 
     /// <summary>The cookie is Secure, so the client has to speak https.</summary>

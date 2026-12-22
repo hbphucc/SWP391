@@ -12,6 +12,7 @@ namespace SEAL.NET.Data
             var userManager = serviceProvider.GetRequiredService<UserManager<ApplicationUser>>();
             var configuration = serviceProvider.GetRequiredService<IConfiguration>();
             var context = serviceProvider.GetRequiredService<ApplicationDbContext>();
+            var logger = serviceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("DatabaseSeeder");
 
             // 1. Ensure __EFMigrationsHistory exists
             await context.Database.ExecuteSqlRawAsync(
@@ -109,7 +110,7 @@ namespace SEAL.NET.Data
                 {
                     foreach (var error in result.Errors)
                     {
-                        Console.WriteLine($"Seed admin error: {error.Description}");
+                        logger.LogError("Could not create the first admin: {Reason}", error.Description);
                     }
                 }
             }

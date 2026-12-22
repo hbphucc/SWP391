@@ -8,8 +8,10 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using Npgsql;
+using Prometheus;
 using SEAL.NET.Data;
 using SEAL.NET.Helpers;
+using SEAL.NET.Middleware;
 using SEAL.NET.Models.Entities;
 using SEAL.NET.Repositories.Implementations;
 using SEAL.NET.Repositories.Interfaces;
@@ -22,6 +24,25 @@ using System.Security.Claims;
 using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// One JSON object per line, so the host's log search can filter on fields.
+if (!builder.Environment.IsDevelopment())
+{
+    builder.Logging.ClearProviders();
+    builder.Logging.AddJsonConsole(options => options.IncludeScopes = true);
+}
+
+// The framework's own request lines include the query string, and searches put names and
+// emails there. RequestLoggingMiddleware writes a line without it.
+builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+builder.Logging.AddFilter("Microsoft.EntityFrameworkCore.Database.Command", LogLevel.Warning);
+
+// Only the request metrics below, not every counter the runtime offers.
+Metrics.SuppressDefaultMetrics(new SuppressDefaultMetricOptions
+{
+    SuppressMeters = true,
+    SuppressEventCounters = true
+});
 
 var connectionString =
     builder.Configuration.GetConnectionString("DefaultConnection")
@@ -278,20 +299,28 @@ builder.Services.AddSwaggerGen(options =>
 
 var app = builder.Build();
 
+app.UseMiddleware<RequestLoggingMiddleware>();
+
+// Outside the handler below, so a failed request is counted as the 500 it becomes.
+app.UseHttpMetrics();
+
 app.Use(async (context, next) =>
 {
     try
     {
         await next();
     }
+    catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+    {
+        // The browser left before the answer was ready. Nothing failed.
+        context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
+    }
     catch (Exception ex)
     {
-        var traceId = System.Diagnostics.Activity.Current?.Id ?? context.TraceIdentifier;
-
         var logger = context.RequestServices.GetRequiredService<ILoggerFactory>()
             .CreateLogger("UnhandledException");
-        logger.LogError(ex, "Unhandled exception while processing {Method} {Path} (traceId: {TraceId})",
-            context.Request.Method, context.Request.Path, traceId);
+        logger.LogError(ex, "Unhandled exception while processing {Method} {Path}",
+            context.Request.Method, context.Request.Path);
 
         if (context.Response.HasStarted)
             throw;
@@ -301,7 +330,7 @@ app.Use(async (context, next) =>
         await context.Response.WriteAsJsonAsync(ApiError.FromStatus(context.Response.StatusCode) with
         {
             Details = app.Environment.IsDevelopment() ? ex.ToString() : null,
-            TraceId = traceId
+            TraceId = context.TraceIdentifier
         });
     }
 });
@@ -329,7 +358,7 @@ app.UseHttpsRedirection();
 
 app.UseCors("AllowFrontend");
 
-app.UseMiddleware<SEAL.NET.Middleware.CsrfOriginValidationMiddleware>();
+app.UseMiddleware<CsrfOriginValidationMiddleware>();
 
 app.UseRateLimiter();
 app.UseAuthentication();
@@ -354,6 +383,7 @@ app.MapGet("/health", async (ApplicationDbContext dbContext, ILoggerFactory logg
     }
 }).AllowAnonymous();
 
+app.MapProtectedMetrics();
 app.MapControllers();
 
 app.Run();
