@@ -31,6 +31,16 @@ Organisers create an event with rounds, criteria and prizes. Students form teams
 
 The "SEAL Help" chat answers from fixed keywords. It is not an AI model.
 
+## Screenshots
+
+All names and results are sample data.
+
+| Rankings | Teammate suggestions |
+|---|---|
+| ![Ranking table with scores, prizes and elimination reasons](docs/images/rankings.jpg) | ![Suggested teammates with the reason for each](docs/images/matchmaking.jpg) |
+| **Judging** | **User administration** |
+| ![Scoring form with weighted criteria](docs/images/scoring.jpg) | ![User list with roles and approval status](docs/images/users.jpg) |
+
 ## Built with
 
 | Part | Technology |
@@ -38,7 +48,7 @@ The "SEAL Help" chat answers from fixed keywords. It is not an AI model.
 | Frontend | Next.js 16, React 19, TypeScript, Ant Design, React Query |
 | Backend | ASP.NET Core 8, Entity Framework Core 8, ASP.NET Identity |
 | Database | PostgreSQL |
-| Tests | xUnit, with a real PostgreSQL started by Testcontainers |
+| Tests | xUnit with a real PostgreSQL (Testcontainers), Vitest and Testing Library |
 | Hosting | Vercel (frontend), Render (backend), Supabase (database) |
 
 ```mermaid
@@ -106,13 +116,20 @@ It is added once. Turning the setting off later does not remove it.
 
 ## Tests
 
-Docker must be running.
+The backend tests start their own PostgreSQL, so Docker must be running.
 
 ```bash
 dotnet test seal-hackathon-be.Tests/SEAL.NET.Tests.csproj
 ```
 
-Every pull request runs these tests, the frontend lint and build, a check for packages with known vulnerabilities, and a scan of the git history for leaked secrets.
+The frontend tests need only Node.js. They cover sign-in, page access, creating a team and scoring.
+
+```bash
+cd seal-hackathon-fe
+npm test
+```
+
+Every pull request runs both, the frontend lint and build, a check for packages with known vulnerabilities, and a scan of the git history for leaked secrets.
 
 ## Settings
 

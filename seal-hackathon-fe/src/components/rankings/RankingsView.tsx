@@ -326,7 +326,7 @@ export default function RankingsView({ embedded = false }: { embedded?: boolean 
                     <td>{new Date(r.submittedAt).toLocaleString()}</td>
                     <td>
                       {r.eliminationReason ? (
-                        <span className="badge badge-danger" title={r.eliminationReason}>Eliminated: {r.eliminationReason}</span>
+                        <span className="badge badge-danger" title={r.eliminationReason}>{r.eliminationReason}</span>
                       ) : r.finalPrize ? (
                         <span className="badge badge-warning">{r.finalPrize}</span>
                       ) : r.finalRank ? (

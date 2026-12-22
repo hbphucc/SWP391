@@ -28,7 +28,7 @@ jobs:
       - run: dotnet test seal-hackathon-be.Tests/SEAL.NET.Tests.csproj --configuration Release
 
   frontend:
-    name: Frontend (lint + build)
+    name: Frontend (lint + tests + build)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -43,5 +43,6 @@ jobs:
           cache-dependency-path: seal-hackathon-fe/package-lock.json
       - run: npm ci
       - run: npm run lint
+      - run: npm test
       # `next build` also type-checks the project.
       - run: npm run build

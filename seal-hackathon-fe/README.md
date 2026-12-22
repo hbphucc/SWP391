@@ -1,15 +1,12 @@
-### XIN CHAO AE SWP391
-### DU AN: SEAL-SOFTWARE ENGINEERING HACKATHON
-### FTECH STACK
+# SEAL frontend
 
-*FE: React mai dinh
+The Next.js app for the SEAL Hackathon Platform. The [main README](../README.md) explains how to run it with the backend.
 
-### Screenshot
-![Trang chu](https://github.com/RyanPham02/frontend-seal-next.js-SWP/blob/main/seal-hackathon-fe/Screenshot/Screenshot%202026-05-28%20092750.png)    <img alt = "" src = "">
+| Command | What it does |
+|---|---|
+| `npm run dev` | Starts the app at http://localhost:3000 |
+| `npm test` | Runs the tests |
+| `npm run lint` | Checks code style |
+| `npm run build` | Type-checks and builds for production |
 
-
-### Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
-
-### Connect us via duykhanhphamglvn1@gmail.com
-#### &#169; 2025 RyanPham02
-
+© 2025 RyanPham02
