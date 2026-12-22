@@ -25,16 +25,17 @@ function WorkspaceTabsInner({ tabs, defaultTab }: WorkspaceTabsProps) {
 
   const fallback = defaultTab ?? tabs[0]?.id ?? "";
   const requested = searchParams.get("tab");
-  const initialActive = tabs.some((t) => t.id === requested) ? (requested as string) : fallback;
+  const urlTab = tabs.some((t) => t.id === requested) ? requested : null;
 
-  const [activeState, setActiveState] = useState<string>(initialActive);
+  const [activeState, setActiveState] = useState<string>(urlTab ?? fallback);
 
-  // Sync state if searchParams changes externally
-  React.useEffect(() => {
-    if (requested && tabs.some((t) => t.id === requested)) {
-      setActiveState(requested);
-    }
-  }, [requested, tabs]);
+  // Follow the URL when it changes from outside, e.g. the back button. Done while
+  // rendering rather than in an effect, so the old tab is never painted first.
+  const [syncedUrlTab, setSyncedUrlTab] = useState(urlTab);
+  if (urlTab !== syncedUrlTab) {
+    setSyncedUrlTab(urlTab);
+    if (urlTab) setActiveState(urlTab);
+  }
 
   const active = activeState;
 

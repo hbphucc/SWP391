@@ -14,6 +14,8 @@ Manage events, teams, submissions, judging, and leaderboards for university-scal
 [![.NET](https://img.shields.io/badge/.NET-8-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Supabase-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://supabase.com/)
 
+[![CI](https://github.com/hbphucc/SWP391/actions/workflows/ci.yml/badge.svg)](https://github.com/hbphucc/SWP391/actions/workflows/ci.yml)
+
 </div>
 
 ---
@@ -181,15 +183,14 @@ SWP391/
 ```bash
 cd SWP391/seal-hackathon-be
 
-# Restore & build
-dotnet restore
-
-# Apply database migrations
-dotnet ef database update
+# Create your local settings, then fill in the connection string and Jwt:Key
+cp appsettings.Example.json appsettings.json
 
 # Run the API (https://localhost:7266)
 dotnet run
 ```
+
+An empty database is enough: on startup the API applies the migrations and adds the roles and default tracks. To create the first admin account, set `AdminBootstrap:Enabled` to `true` with an email and password for the first run, then turn it off again.
 
 Swagger UI will be available at **`https://localhost:7266/swagger`**.
 
@@ -207,6 +208,17 @@ npm run dev
 
 Open **[http://localhost:3000](http://localhost:3000)** in your browser. 🎉
 
+### 3️⃣ Tests — `seal-hackathon-be.Tests`
+
+Docker must be running: the integration tests start their own temporary PostgreSQL.
+
+```bash
+cd SWP391
+dotnet test seal-hackathon-be.Tests/SEAL.NET.Tests.csproj
+```
+
+GitHub Actions runs these tests, plus the frontend lint and build, on every pull request.
+
 ---
 
 ## 🔧 Environment Configuration
@@ -219,6 +231,7 @@ Open **[http://localhost:3000](http://localhost:3000)** in your browser. 🎉
 | Key | Description |
 |-----|-------------|
 | `ConnectionStrings:DefaultConnection` | PostgreSQL/Supabase connection string (use the **transaction pooler**, port `6543`) |
+| `AdminBootstrap:*` | Creates the first admin account at startup when `Enabled` is `true` |
 | `Jwt:Key` | Signing key (≥ 32 chars, never the placeholder in production) |
 | `Google:ClientId` | Google OAuth client ID |
 | `Email:Smtp:*` | SMTP host / credentials for transactional email |

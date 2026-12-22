@@ -8,3 +8,5 @@ test.db
 run*.log
 *.err.log
 appsettings.Development.json
+appsettings.json
+.env

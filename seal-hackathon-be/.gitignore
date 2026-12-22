@@ -8,6 +8,7 @@ obj/
 # templates to these names and fill in real values (or use `dotnet user-secrets`).
 appsettings.Development.json
 appsettings.json
+.env
 
 # Local run logs
 run*.log
