@@ -1,5 +1,6 @@
 using System.Text.Json;
 using SEAL.NET.Models.Entities;
+using SEAL.NET.Models.Enums;
 using SEAL.NET.Services.Implementations;
 using SEAL.NET.Tests.Support;
 
@@ -39,22 +40,34 @@ public class RankingTests(PostgresFixture postgres)
     }
 
     [Fact]
-    public async Task The_event_report_puts_a_team_without_a_submission_last()
+    public async Task Every_overall_ranking_puts_a_team_without_a_submission_last()
     {
         await using var db = postgres.CreateContext();
         var competition = new Competition(db);
+        var practice = competition.AddRound(isCalibration: true);
         var round = competition.AddRound();
         var criteria = competition.AddCriteria(round, weight: 100, maxScore: 10);
-        var absent = competition.AddTeam("absent"); // registered first, never submitted
+        var absent = competition.AddTeam("absent"); // registered first, only took part in the practice
         absent.CreatedAt = DateTime.UtcNow.AddDays(-9);
+        competition.AddSubmission(absent, practice, DateTime.UtcNow.AddDays(-8));
         var submitted = competition.AddTeam("submitted");
         competition.AddScore(competition.AddSubmission(submitted, round), competition.AddJudge(round), criteria, 0);
+        absent.Status = submitted.Status = TeamStatus.Approved;
         await competition.SaveAsync();
+        var rankings = new RankingService(db);
+        var eventId = competition.Event.EventId;
 
-        var report = JsonSerializer.SerializeToElement(
-            await new RankingService(db).GetEventReportAsync(competition.Event.EventId));
-
-        Assert.Equal([submitted.TeamId, absent.TeamId], report.EnumerateArray().Select(r => r.GetProperty("teamId").GetGuid()));
+        foreach (var (ranking, submittedAt) in new[]
+        {
+            (await rankings.GetEventOverallRankingAsync(eventId), "submittedAt"),
+            (await rankings.GetCategoryEventOverallRankingAsync(competition.Category.CategoryId, eventId), "submittedAt"),
+            (await rankings.GetEventReportAsync(eventId), "lastSubmittedAt")
+        })
+        {
+            var rows = JsonSerializer.SerializeToElement(ranking).EnumerateArray().ToList();
+            Assert.Equal([submitted.TeamId, absent.TeamId], rows.Select(r => r.GetProperty("teamId").GetGuid()));
+            Assert.Equal(JsonValueKind.Null, rows[1].GetProperty(submittedAt).ValueKind);
+        }
     }
 
     [Fact]

@@ -296,14 +296,17 @@ export default function AdminCriteriaView({
             <span style={{ fontWeight: 600, color: isLocked ? "var(--color-text-2, #a0aec0)" : modalTotalWeight === CRITERIA_TOTAL_WEIGHT ? "var(--color-emerald, #10b981)" : "var(--color-rose, #f43f5e)" }}>
               Total Weight: {modalTotalWeight}% {!isLocked && (modalTotalWeight === CRITERIA_TOTAL_WEIGHT ? "OK" : `(must equal ${CRITERIA_TOTAL_WEIGHT}%)`)}
             </span>
-            {!isLocked && (
+            {/* A round without criteria can never be closed, so a started event may still fill it. */}
+            {(!isLocked || editingCriteria.length === 0) && (
               <div style={{ display: "flex", gap: "0.5rem" }}>
                 <Button size="small" onClick={() => setTemplatesOpen(true)} icon={<LayoutTemplate size={12} />}>
                   From template
                 </Button>
-                <Button size="small" type="dashed" onClick={handleAddCriterion} icon={<Plus size={12} />}>
-                  Add Criterion
-                </Button>
+                {!isLocked && (
+                  <Button size="small" type="dashed" onClick={handleAddCriterion} icon={<Plus size={12} />}>
+                    Add Criterion
+                  </Button>
+                )}
               </div>
             )}
           </div>
@@ -312,7 +315,10 @@ export default function AdminCriteriaView({
             open={templatesOpen}
             onClose={() => setTemplatesOpen(false)}
             roundId={selectedRound?.roundId}
-            onApplied={loadCriteriaList}
+            onApplied={() => {
+              loadCriteriaList();
+              if (isLocked) setModalOpen(false);
+            }}
           />
 
           <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem", maxHeight: "400px", overflowY: "auto" }}>

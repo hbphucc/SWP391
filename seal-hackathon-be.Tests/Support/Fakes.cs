@@ -19,6 +19,16 @@ public sealed class FakeNotificationService : INotificationService
     }
 }
 
+/// <summary>Stands in for a notification service that is down.</summary>
+public sealed class BrokenNotificationService : INotificationService
+{
+    public Task CreateAsync(Guid userId, string title, string message, string type = "info") =>
+        throw new InvalidOperationException("Notifications are down.");
+
+    public Task CreateForUsersAsync(IEnumerable<Guid> userIds, string title, string message, string type = "info") =>
+        throw new InvalidOperationException("Notifications are down.");
+}
+
 public sealed class FakeAuditLogService : IAuditLogService
 {
     public List<string> Actions { get; } = [];

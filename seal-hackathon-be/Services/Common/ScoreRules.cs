@@ -36,6 +36,10 @@ namespace SEAL.NET.Services.Common
         public static decimal PassThreshold(Round round, decimal totalWeight) =>
             round.PassThreshold ?? totalWeight * 0.4m;
 
+        /// <summary>False when every score in the round would be zero, whatever the judges give.</summary>
+        public static bool CanGivePoints(IEnumerable<Criteria> criteria) =>
+            criteria.Any(c => c.Weight > 0 && c.MaxScore > 0);
+
         /// <summary>
         /// Best score first, then the earlier submission. The team id settles what is left,
         /// so the same data always gives the same order. A missing submission goes last.

@@ -5,6 +5,7 @@ using SEAL.NET.DTOs.Score;
 using SEAL.NET.Models.Entities;
 using SEAL.NET.Services.Common;
 using SEAL.NET.Services.Implementations;
+using SEAL.NET.Services.Interfaces;
 using SEAL.NET.Tests.Support;
 
 namespace SEAL.NET.Tests.Integration;
@@ -128,49 +129,39 @@ public class ScoringTests(PostgresFixture postgres)
         Assert.Equal(10m, await SeenByAsync(drafting.Id, isAdmin: false)); // their own draft
     }
 
-    private enum Rival { Draft, SingleScore, Finalize }
+    public enum Rival { Draft, SingleScore, Finalize }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(2)]
-    public async Task A_finalized_score_survives_another_save_at_the_same_moment(int rivalKind)
+    [InlineData(Rival.Draft, true)]
+    [InlineData(Rival.Draft, false)]
+    [InlineData(Rival.SingleScore, true)]
+    [InlineData(Rival.SingleScore, false)]
+    [InlineData(Rival.Finalize, true)]
+    [InlineData(Rival.Finalize, false)]
+    public async Task A_finalized_score_survives_another_save_at_the_same_moment(Rival kind, bool finalizeIsFirst)
     {
         await using var arrange = postgres.CreateContext();
         var scene = Arrange(arrange);
         var judge = scene.Competition.AddJudge(scene.Round);
         scene.Competition.AddScore(scene.Submission, judge, scene.Criteria, 1, isLocked: false);
         await scene.Competition.SaveAsync();
-        var barrier = new SaveBarrier(participants: 2, patience: TimeSpan.FromMilliseconds(500));
 
-        async Task<ServiceOutcome> Run(Func<ApplicationDbContext, Task<ServiceResult>> act)
-        {
-            await using var db = postgres.CreateContext(barrier);
-            return (await act(db)).Outcome;
-        }
+        Task<ServiceResult> Finalize(ApplicationDbContext db) => SaveAsync(db, scene, judge, 7, finalize: true);
+        Task<ServiceResult> Other(ApplicationDbContext db) => kind == Rival.SingleScore
+            ? SubmitAsync(db, scene, judge, 2)
+            : SaveAsync(db, scene, judge, 2, finalize: kind == Rival.Finalize);
 
-        var outcomes = await Task.WhenAll(
-            Run(db => SaveAsync(db, scene, judge, 7, finalize: true)),
-            Run(db => (Rival)rivalKind switch
-            {
-                Rival.Draft => SaveAsync(db, scene, judge, 2, finalize: false),
-                Rival.SingleScore => SubmitAsync(db, scene, judge, 2),
-                _ => SaveAsync(db, scene, judge, 2, finalize: true)
-            }));
+        var (first, second) = await SaveGate.OverlapAsync<ServiceResult>(
+            postgres, finalizeIsFirst ? Finalize : Other, finalizeIsFirst ? Other : Finalize);
 
+        // Whatever locks first stays. Only a draft or a single score can still be replaced.
+        var firstLocks = finalizeIsFirst || kind == Rival.Finalize;
+        Assert.Equal(ServiceOutcome.Ok, first.Outcome);
+        Assert.Equal(firstLocks ? ServiceOutcome.BadRequest : ServiceOutcome.Ok, second.Outcome);
         var stored = Assert.Single(await StoredScoresAsync(scene));
         Assert.True(stored.IsLocked);
-        if ((Rival)rivalKind == Rival.Finalize)
-        {
-            Assert.Equal([ServiceOutcome.Ok, ServiceOutcome.BadRequest], outcomes.Order());
-            Assert.Equal(2, _notifications.Recipients.Count); // one announcement to two members
-        }
-        else
-        {
-            // The rival may win the race and be replaced, but it can never change a locked score.
-            Assert.Equal(ServiceOutcome.Ok, outcomes[0]);
-            Assert.Equal(7m, stored.ScoreValue);
-        }
+        Assert.Equal(!finalizeIsFirst && kind == Rival.Finalize ? 2m : 7m, stored.ScoreValue);
+        Assert.Equal(2, _notifications.Recipients.Count); // one announcement to two members
     }
 
     [Fact]
@@ -180,18 +171,66 @@ public class ScoringTests(PostgresFixture postgres)
         var scene = Arrange(arrange);
         var judge = scene.Competition.AddJudge(scene.Round);
         await scene.Competition.SaveAsync();
-        var barrier = new SaveBarrier(participants: 2, patience: TimeSpan.FromMilliseconds(500));
 
-        async Task<ServiceOutcome> Draft(decimal value)
-        {
-            await using var db = postgres.CreateContext(barrier);
-            return (await SaveAsync(db, scene, judge, value, finalize: false)).Outcome;
-        }
+        var (first, second) = await SaveGate.OverlapAsync(
+            postgres,
+            db => SaveAsync(db, scene, judge, 4, finalize: false),
+            db => SaveAsync(db, scene, judge, 6, finalize: false));
 
-        var outcomes = await Task.WhenAll(Draft(4), Draft(6));
+        Assert.Equal((ServiceOutcome.Ok, ServiceOutcome.Ok), (first.Outcome, second.Outcome));
+        Assert.Equal(6m, Assert.Single(await StoredScoresAsync(scene)).ScoreValue);
+    }
 
-        Assert.All(outcomes, o => Assert.Equal(ServiceOutcome.Ok, o));
-        Assert.Single(await StoredScoresAsync(scene));
+    [Fact]
+    public async Task Finalized_scores_are_reported_as_saved_even_if_notifying_fails()
+    {
+        await using var db = postgres.CreateContext();
+        var scene = Arrange(db);
+        var judge = scene.Competition.AddJudge(scene.Round);
+        await scene.Competition.SaveAsync();
+
+        var result = await new ScoreService(
+                db, new BrokenNotificationService(), new AuditLogService(db), NullLogger<ScoreService>.Instance)
+            .SaveEvaluationAsync(judge.Id, new SaveEvaluationRequest
+            {
+                SubmissionId = scene.Submission.SubmissionId, Finalize = true,
+                Scores = [new SaveCriterionScoreDto { CriteriaId = scene.Criteria.CriteriaId, ScoreValue = 7 }]
+            }, isAdmin: false);
+
+        Assert.Equal(ServiceOutcome.Ok, result.Outcome);
+        Assert.True(Assert.Single(await StoredScoresAsync(scene)).IsLocked);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_score_is_not_saved_without_its_audit_entry(bool wholeEvaluation)
+    {
+        await using var db = postgres.CreateContext();
+        var scene = Arrange(db);
+        var judge = scene.Competition.AddJudge(scene.Round);
+        await scene.Competition.SaveAsync();
+        var service = new ScoreService(db, _notifications, new BrokenAuditLog(), NullLogger<ScoreService>.Instance);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => wholeEvaluation
+            ? service.SaveEvaluationAsync(judge.Id, new SaveEvaluationRequest
+            {
+                SubmissionId = scene.Submission.SubmissionId, Finalize = true,
+                Scores = [new SaveCriterionScoreDto { CriteriaId = scene.Criteria.CriteriaId, ScoreValue = 7 }]
+            }, isAdmin: false)
+            : service.SubmitScoreAsync(judge.Id, new CreateScoreRequest
+            {
+                SubmissionId = scene.Submission.SubmissionId, CriteriaId = scene.Criteria.CriteriaId, ScoreValue = 7
+            }));
+
+        Assert.Empty(await StoredScoresAsync(scene));
+        Assert.Empty(_notifications.Recipients);
+    }
+
+    private sealed class BrokenAuditLog : IAuditLogService
+    {
+        public Task LogAsync(Guid? actorUserId, string action, string entityType, string? entityId, string? description) =>
+            throw new InvalidOperationException("The audit log is down.");
     }
 
     [Fact]

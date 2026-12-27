@@ -1,14 +1,16 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using SEAL.NET.Data;
+using SEAL.NET.DTOs.Criteria;
 using SEAL.NET.DTOs.Judge;
 using SEAL.NET.DTOs.Score;
 using SEAL.NET.DTOs.Submission;
 using SEAL.NET.Models.Entities;
 using SEAL.NET.Models.Enums;
+using SEAL.NET.Repositories.Implementations;
 using SEAL.NET.Services.Common;
 using SEAL.NET.Services.Implementations;
-using SEAL.NET.Services.Interfaces;
 using SEAL.NET.Tests.Support;
 
 namespace SEAL.NET.Tests.Integration;
@@ -42,13 +44,36 @@ public class AdvanceRoundTests(PostgresFixture postgres)
         return team;
     }
 
-    private async Task<(ServiceResult Result, FakeNotificationService Notifications)> AdvanceAsync(
-        Round round, SaveBarrier? barrier = null)
+    private async Task<(ServiceResult Result, FakeNotificationService Notifications)> AdvanceAsync(Round round)
     {
-        await using var db = barrier == null ? postgres.CreateContext() : postgres.CreateContext(barrier);
+        await using var db = postgres.CreateContext();
+        return await AdvanceAsync(db, round);
+    }
+
+    private static async Task<(ServiceResult Result, FakeNotificationService Notifications)> AdvanceAsync(
+        ApplicationDbContext db, Round round)
+    {
         var notifications = new FakeNotificationService();
         var service = new RoundService(db, notifications, NullLogger<RoundService>.Instance);
         return (await service.AdvanceRoundAsync(round.RoundId), notifications);
+    }
+
+    private static Task<ServiceResult> SubmitProjectAsync(
+        ApplicationDbContext db, Team team, Round round, string project = "project") =>
+        new SubmissionService(
+                db, new FakeNotificationService(), new AuditLogService(db), NullLogger<SubmissionService>.Instance)
+            .SubmitProjectAsync(team.LeaderId, new CreateSubmissionRequest
+            {
+                TeamId = team.TeamId,
+                RoundId = round.RoundId,
+                RepositoryUrl = $"https://github.com/example/{project}",
+                SlideUrl = "https://example.com/slides.pdf"
+            });
+
+    private async Task<List<Submission>> StoredSubmissionsAsync(Team team)
+    {
+        await using var db = postgres.CreateContext();
+        return await db.Submissions.Where(s => s.TeamId == team.TeamId).ToListAsync();
     }
 
     private async Task<Team> StoredAsync(Team team)
@@ -196,14 +221,13 @@ public class AdvanceRoundTests(PostgresFixture postgres)
         var criteria = competition.AddCriteria(round, weight: 100, maxScore: 10);
         var team = Scored(competition, round, criteria, competition.AddJudge(round), 8, minutesBeforeDeadline: 5);
         await competition.SaveAsync();
-        var barrier = new SaveBarrier(participants: 2, patience: TimeSpan.FromMilliseconds(500));
 
-        var attempts = await Task.WhenAll(AdvanceAsync(round, barrier), AdvanceAsync(round, barrier));
+        var (first, second) = await SaveGate.OverlapAsync(
+            postgres, own => AdvanceAsync(own, round), own => AdvanceAsync(own, round));
 
-        Assert.Equal(
-            [ServiceOutcome.Ok, ServiceOutcome.BadRequest],
-            attempts.Select(a => a.Result.Outcome).Order());
-        Assert.Equal(team.LeaderId, Assert.Single(attempts.SelectMany(a => a.Notifications.Recipients)));
+        Assert.Equal((ServiceOutcome.Ok, ServiceOutcome.BadRequest), (first.Result.Outcome, second.Result.Outcome));
+        Assert.Equal(team.LeaderId, Assert.Single(first.Notifications.Recipients));
+        Assert.Empty(second.Notifications.Recipients);
     }
 
     [Theory]
@@ -223,41 +247,214 @@ public class AdvanceRoundTests(PostgresFixture postgres)
         var second = competition.AddJudge(round);
         await competition.SaveAsync();
 
-        // Whoever starts is held at the moment of saving while the other comes in.
-        var hold = new SaveBarrier(participants: 2, patience: TimeSpan.FromMilliseconds(700));
-
-        async Task<ServiceOutcome> FinalizeAsync(bool starts)
-        {
-            if (!starts) await Task.Delay(300);
-            await using var own = starts ? postgres.CreateContext(hold) : postgres.CreateContext();
-            var service = new ScoreService(
-                own, new FakeNotificationService(), new FakeAuditLogService(), NullLogger<ScoreService>.Instance);
-            return (await service.SaveEvaluationAsync(second.Id, new SaveEvaluationRequest
+        Task<ServiceResult> Finalize(ApplicationDbContext own) => new ScoreService(
+                own, new FakeNotificationService(), new FakeAuditLogService(), NullLogger<ScoreService>.Instance)
+            .SaveEvaluationAsync(second.Id, new SaveEvaluationRequest
             {
                 SubmissionId = chaser.Submissions.Single().SubmissionId, Finalize = true,
                 Scores = [new SaveCriterionScoreDto { CriteriaId = criteria.CriteriaId, ScoreValue = 10 }]
-            }, isAdmin: false)).Outcome;
-        }
+            }, isAdmin: false);
+        async Task<ServiceResult> Close(ApplicationDbContext own) => (await AdvanceAsync(own, round)).Result;
 
-        async Task<ServiceOutcome> CloseAsync(bool starts)
-        {
-            if (!starts) await Task.Delay(300);
-            return (await AdvanceAsync(round, starts ? hold : null)).Result.Outcome;
-        }
+        var (starter, follower) = await SaveGate.OverlapAsync<ServiceResult>(
+            postgres, judgeIsFirst ? Finalize : Close, judgeIsFirst ? Close : Finalize);
 
-        var outcomes = await Task.WhenAll(FinalizeAsync(judgeIsFirst), CloseAsync(!judgeIsFirst));
-
-        Assert.Equal([judgeIsFirst ? ServiceOutcome.Ok : ServiceOutcome.BadRequest, ServiceOutcome.Ok], outcomes);
+        Assert.Equal(ServiceOutcome.Ok, starter.Outcome);
+        Assert.Equal(judgeIsFirst ? ServiceOutcome.Ok : ServiceOutcome.BadRequest, follower.Outcome);
         // 70 and 100 average to 85, enough to pass the leader's 80, but only if it was accepted.
         Assert.Equal(next.RoundId, (await StoredAsync(judgeIsFirst ? chaser : leader)).CurrentRoundId);
     }
 
-    private sealed class BrokenNotifications : INotificationService
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_submission_saved_while_the_round_closes_either_counts_or_is_refused(bool studentIsFirst)
     {
-        public Task CreateAsync(Guid userId, string title, string message, string type = "info") =>
-            throw new InvalidOperationException("Notifications are down.");
-        public Task CreateForUsersAsync(IEnumerable<Guid> userIds, string title, string message, string type = "info") =>
-            throw new InvalidOperationException("Notifications are down.");
+        await using var db = postgres.CreateContext();
+        var competition = new Competition(db);
+        var round = competition.AddRound();
+        round.SubmissionDeadline = DateTime.UtcNow.AddDays(1);
+        competition.AddRound();
+        var criteria = competition.AddCriteria(round, weight: 100, maxScore: 10);
+        Scored(competition, round, criteria, competition.AddJudge(round), 8, minutesBeforeDeadline: 5);
+        var late = Approved(competition, round);
+        await competition.SaveAsync();
+
+        Task<ServiceResult> Submit(ApplicationDbContext own) => SubmitProjectAsync(own, late, round);
+        async Task<ServiceResult> Close(ApplicationDbContext own) => (await AdvanceAsync(own, round)).Result;
+
+        var (first, second) = await SaveGate.OverlapAsync<ServiceResult>(
+            postgres, studentIsFirst ? Submit : Close, studentIsFirst ? Close : Submit);
+
+        Assert.Equal(ServiceOutcome.Ok, first.Outcome);
+        if (studentIsFirst)
+        {
+            // The new project still needs a score, so the round stays open for it.
+            Assert.Equal(ServiceOutcome.Conflict, second.Outcome);
+            Assert.Equal(TeamStatus.Approved, (await StoredAsync(late)).Status);
+            Assert.Single(await StoredSubmissionsAsync(late));
+        }
+        else
+        {
+            Assert.Equal(ServiceOutcome.BadRequest, second.Outcome);
+            Assert.Equal(TeamStatus.Eliminated, (await StoredAsync(late)).Status);
+            Assert.Empty(await StoredSubmissionsAsync(late));
+        }
+    }
+
+    [Fact]
+    public async Task An_edit_that_arrives_while_the_round_closes_is_refused()
+    {
+        await using var db = postgres.CreateContext();
+        var competition = new Competition(db);
+        var round = competition.AddRound();
+        round.SubmissionDeadline = DateTime.UtcNow.AddDays(1);
+        competition.AddRound();
+        var criteria = competition.AddCriteria(round, weight: 100, maxScore: 10);
+        var team = Scored(competition, round, criteria, competition.AddJudge(round), 8, minutesBeforeDeadline: 5);
+        await competition.SaveAsync();
+
+        var (close, edit) = await SaveGate.OverlapAsync(
+            postgres,
+            async own => (await AdvanceAsync(own, round)).Result,
+            own => SubmitProjectAsync(own, team, round));
+
+        Assert.Equal((ServiceOutcome.Ok, ServiceOutcome.BadRequest), (close.Outcome, edit.Outcome));
+        Assert.Null(Assert.Single(await StoredSubmissionsAsync(team)).RepositoryUrl);
+    }
+
+    [Fact]
+    public async Task Sending_a_first_submission_twice_at_once_keeps_one()
+    {
+        await using var db = postgres.CreateContext();
+        var competition = new Competition(db);
+        var round = competition.AddRound();
+        round.SubmissionDeadline = DateTime.UtcNow.AddDays(1);
+        var team = Approved(competition, round);
+        await competition.SaveAsync();
+
+        var (first, second) = await SaveGate.OverlapAsync(
+            postgres,
+            own => SubmitProjectAsync(own, team, round, "first"),
+            own => SubmitProjectAsync(own, team, round, "second"));
+
+        Assert.Equal((ServiceOutcome.Ok, ServiceOutcome.Ok), (first.Outcome, second.Outcome));
+        Assert.EndsWith("/second", Assert.Single(await StoredSubmissionsAsync(team)).RepositoryUrl);
+    }
+
+    [Fact]
+    public async Task A_submission_is_reported_as_saved_even_if_notifying_fails()
+    {
+        await using var db = postgres.CreateContext();
+        var competition = new Competition(db);
+        var round = competition.AddRound();
+        round.SubmissionDeadline = DateTime.UtcNow.AddDays(1);
+        var team = Approved(competition, round);
+        await competition.SaveAsync();
+
+        var result = await new SubmissionService(
+                db, new BrokenNotificationService(), new AuditLogService(db), NullLogger<SubmissionService>.Instance)
+            .SubmitProjectAsync(team.LeaderId, new CreateSubmissionRequest
+            {
+                TeamId = team.TeamId, RoundId = round.RoundId,
+                RepositoryUrl = "https://github.com/example/project", SlideUrl = "https://example.com/slides.pdf"
+            });
+
+        Assert.Equal(ServiceOutcome.Ok, result.Outcome);
+        Assert.Single(await StoredSubmissionsAsync(team));
+    }
+
+    [Theory]
+    [InlineData(true, 0, 0)] // no criteria at all
+    [InlineData(true, 0, 10)] // criteria that weigh nothing
+    [InlineData(true, 100, 0)] // criteria with a maximum of zero
+    [InlineData(false, 0, 0)]
+    public async Task A_round_that_gives_no_points_cannot_decide_anything(bool isFinal, int weight, int maxScore)
+    {
+        await using var db = postgres.CreateContext();
+        var competition = new Competition(db);
+        var round = competition.AddRound();
+        if (!isFinal) competition.AddRound();
+        if (weight + maxScore > 0) competition.AddCriteria(round, weight, maxScore);
+        var team = Approved(competition, round);
+        competition.AddSubmission(team, round);
+        await competition.SaveAsync();
+
+        var (result, notifications) = await AdvanceAsync(round);
+
+        Assert.Equal(ServiceOutcome.Conflict, result.Outcome);
+        Assert.Contains("InvalidScoringConfiguration", JsonSerializer.Serialize(result.Body));
+        Assert.Empty(notifications.Recipients);
+        Assert.Equal(TeamStatus.Approved, (await StoredAsync(team)).Status);
+    }
+
+    [Fact]
+    public async Task A_practice_round_without_criteria_can_still_close()
+    {
+        await using var db = postgres.CreateContext();
+        var competition = new Competition(db);
+        var practice = competition.AddRound(isCalibration: true);
+        var next = competition.AddRound();
+        var team = Approved(competition, practice);
+        competition.AddSubmission(team, practice);
+        await competition.SaveAsync();
+
+        Assert.Equal(ServiceOutcome.Ok, (await AdvanceAsync(practice)).Result.Outcome);
+        Assert.Equal(next.RoundId, (await StoredAsync(team)).CurrentRoundId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Templates_can_fill_a_running_round_only_while_it_has_no_criteria(bool hasCriteria)
+    {
+        await using var db = postgres.CreateContext();
+        var competition = new Competition(db);
+        competition.Event.Status = EventStatus.Ongoing;
+        var round = competition.AddRound();
+        if (hasCriteria) competition.AddCriteria(round, weight: 100, maxScore: 10);
+        var template = new CriteriaTemplate { CriteriaName = $"Template {Guid.NewGuid()}", Weight = 100, MaxScore = 10 };
+        db.Add(template);
+        await competition.SaveAsync();
+
+        await using var own = postgres.CreateContext();
+        var result = await new CriteriaService(own).ApplyTemplatesAsync(
+            round.RoundId, new ApplyCriteriaTemplateRequest { TemplateIds = [template.CriteriaTemplateId] });
+
+        Assert.Equal(hasCriteria ? ServiceOutcome.BadRequest : ServiceOutcome.Ok, result.Outcome);
+        Assert.Equal(1, await own.Criteria.CountAsync(c => c.RoundId == round.RoundId));
+    }
+
+    [Theory]
+    [InlineData(EventStatus.Draft)]
+    [InlineData(EventStatus.Published)]
+    public async Task An_event_cannot_go_ahead_until_every_round_can_be_scored(EventStatus status)
+    {
+        await using var db = postgres.CreateContext();
+        var competition = new Competition(db);
+        competition.Event.Status = status;
+        competition.Event.StartDate = DateTime.UtcNow.AddHours(-1);
+        competition.AddRound(isCalibration: true); // practice, so it needs no criteria
+        competition.AddCriteria(competition.AddRound(), weight: 100, maxScore: 10);
+        var unfinished = competition.AddRound();
+        await competition.SaveAsync();
+
+        async Task<(bool Success, string Message)> ContinueAsync()
+        {
+            await using var own = postgres.CreateContext();
+            var events = new EventService(new EventRepository(own), own);
+            return status == EventStatus.Draft
+                ? await events.PublishEventAsync(competition.Event.EventId, Guid.NewGuid())
+                : await events.StartEventAsync(competition.Event.EventId, Guid.NewGuid());
+        }
+
+        var (success, message) = await ContinueAsync();
+        Assert.False(success);
+        Assert.EndsWith($"Missing: {unfinished.RoundName}.", message);
+
+        competition.AddCriteria(unfinished, weight: 100, maxScore: 10);
+        await competition.SaveAsync();
+        Assert.True((await ContinueAsync()).Success);
     }
 
     [Fact]
@@ -272,7 +469,7 @@ public class AdvanceRoundTests(PostgresFixture postgres)
         await competition.SaveAsync();
 
         await using var request = postgres.CreateContext();
-        var result = await new RoundService(request, new BrokenNotifications(), NullLogger<RoundService>.Instance)
+        var result = await new RoundService(request, new BrokenNotificationService(), NullLogger<RoundService>.Instance)
             .AdvanceRoundAsync(round.RoundId);
 
         Assert.Equal(ServiceOutcome.Ok, result.Outcome);
@@ -290,14 +487,7 @@ public class AdvanceRoundTests(PostgresFixture postgres)
         var lateTeam = Approved(competition, round); // approved after the round closed
         await competition.SaveAsync();
 
-        var result = await new SubmissionService(db, new FakeNotificationService(), new FakeAuditLogService())
-            .SubmitProjectAsync(lateTeam.LeaderId, new CreateSubmissionRequest
-            {
-                TeamId = lateTeam.TeamId,
-                RoundId = round.RoundId,
-                RepositoryUrl = "https://github.com/example/project",
-                SlideUrl = "https://example.com/slides.pdf"
-            });
+        var result = await SubmitProjectAsync(db, lateTeam, round);
 
         // Nobody could score it any more, and the round could never be settled.
         Assert.Equal(ServiceOutcome.BadRequest, result.Outcome);
@@ -310,21 +500,32 @@ public class AdvanceRoundTests(PostgresFixture postgres)
         await using var db = postgres.CreateContext();
         var competition = new Competition(db);
         var round = competition.AddRound();
+        round.SubmissionDeadline = DateTime.UtcNow.AddDays(1);
+        competition.Event.Status = EventStatus.Ongoing;
         competition.AddRound();
         var criteria = competition.AddCriteria(round, weight: 100, maxScore: 10);
         Scored(competition, round, criteria, competition.AddJudge(round), 8, minutesBeforeDeadline: 5);
         var absent = competition.AddJudge(round);
         await competition.SaveAsync();
 
-        async Task<int> AwaitingAsync()
+        async Task<(JudgeDashboardResponse Dashboard, int Listed)> SeenAsync()
         {
             await using var fresh = postgres.CreateContext();
-            var dashboard = await new JudgeDashboardService(fresh).GetDashboardAsync(absent.Id);
-            return ((JudgeDashboardResponse)dashboard.Body!).Stats.NotJudgedTeams;
+            var service = new JudgeDashboardService(fresh);
+            var listed = await service.GetAssignedTeamsAsync(absent.Id, null, null, "notjudged", null);
+            return ((JudgeDashboardResponse)(await service.GetDashboardAsync(absent.Id)).Body!,
+                ((List<JudgeAssignedTeamDto>)listed.Body!).Count);
         }
 
-        Assert.Equal(1, await AwaitingAsync());
-        Assert.Equal(ServiceOutcome.Ok, (await AdvanceAsync(round)).Result.Outcome);
-        Assert.Equal(0, await AwaitingAsync());
+        var (before, listedBefore) = await SeenAsync();
+        Assert.Equal((1, 1, 1), (before.Stats.NotJudgedTeams, before.Stats.OpenRounds, listedBefore));
+        Assert.NotNull(before.Stats.NearestDeadline);
+        Assert.Equal(round.RoundId, before.Events.Single().CurrentRoundId);
+
+        Assert.Equal(ServiceOutcome.Ok, (await AdvanceAsync(round)).Result.Outcome); // before its deadline
+
+        var (after, listedAfter) = await SeenAsync();
+        Assert.Equal((0, 0, 0), (after.Stats.NotJudgedTeams, after.Stats.OpenRounds, listedAfter));
+        Assert.Null(after.Stats.NearestDeadline);
     }
 }

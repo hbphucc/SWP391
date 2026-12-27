@@ -237,13 +237,20 @@ namespace SEAL.NET.Services.Implementations
 
         /// <summary>
         /// Copies templates onto a round. Values are copied, not linked — see
-        /// UpdateTemplateAsync for why.
+        /// UpdateTemplateAsync for why. Once the event has started this only works for a
+        /// round that has no usable criteria, which could otherwise never be closed.
         /// </summary>
         public async Task<ServiceResult> ApplyTemplatesAsync(Guid roundId, ApplyCriteriaTemplateRequest request)
         {
-            var roundExists = await _context.Rounds.AnyAsync(r => r.RoundId == roundId);
-            if (!roundExists)
+            var round = await _context.Rounds.AsNoTracking()
+                .Include(r => r.Event)
+                .Include(r => r.CriteriaList)
+                .FirstOrDefaultAsync(r => r.RoundId == roundId);
+            if (round == null)
                 return ServiceResult.NotFound("Round not found.");
+
+            if (IsEventLocked(round.Event) && ScoreRules.CanGivePoints(round.CriteriaList))
+                return ServiceResult.BadRequest("Cannot modify criteria after the event has started or finished.");
 
             if (request.TemplateIds.Count == 0)
                 return ServiceResult.BadRequest("Select at least one template to apply.");

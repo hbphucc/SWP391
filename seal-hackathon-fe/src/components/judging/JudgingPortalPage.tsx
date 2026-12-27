@@ -249,7 +249,8 @@ export default function JudgingPortalPage() {
     return teams.filter((t) => {
       if (eventFilter && t.eventId !== eventFilter) return false;
       if (statusFilter === "judged" && !(t.judgingStatus === "Judged" || t.judgingStatus === "InProgress")) return false;
-      if (statusFilter === "notjudged" && t.judgingStatus !== "NotJudged") return false;
+      // Work still to do, the same teams the "Awaiting Your Score" card counts.
+      if (statusFilter === "notjudged" && (t.judgingStatus !== "NotJudged" || t.isRoundClosed)) return false;
       if (statusFilter === "submitted" && t.submissionStatus !== "Submitted") return false;
       if (statusFilter === "notsubmitted" && t.submissionStatus !== "NotSubmitted") return false;
       if (q && !t.teamName.toLowerCase().includes(q) && !(t.projectName ?? "").toLowerCase().includes(q)) return false;

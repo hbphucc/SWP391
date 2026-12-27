@@ -246,7 +246,7 @@ namespace SEAL.NET.Services.Implementations
         public async Task<ServiceResult> AdvanceRoundAsync(Guid roundId)
         {
             var notices = new List<Notice>();
-            // Waits for judges who are saving, and holds back new scores until the round is closed.
+            // Waits for scores and submissions being saved, and holds back new ones until the round is closed.
             FormattableString lockRound = $"""SELECT 1 FROM "Rounds" WHERE "RoundId" = {roundId} FOR UPDATE""";
             var result = await LockedTransaction.RunAsync(_context, _logger, lockRound, () =>
             {
@@ -257,35 +257,31 @@ namespace SEAL.NET.Services.Implementations
             if (result.Outcome != ServiceOutcome.Ok)
                 return result;
 
-            // Sent after the commit, so a rolled-back attempt never notifies anyone. The
-            // results are already final, so a notice that fails must not look like a failure.
+            // One at a time, so a notice that fails does not stop the others.
             foreach (var notice in notices)
-            {
-                try
-                {
-                    await _notificationService.CreateForUsersAsync(
-                        notice.UserIds, notice.Title, notice.Message, notice.Type);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Round {RoundId} closed, but a notice could not be sent.", roundId);
-                    _context.ChangeTracker.Clear();
-                }
-            }
+                await AfterCommit.NotifyAsync(_context, _logger, () => _notificationService.CreateForUsersAsync(
+                    notice.UserIds, notice.Title, notice.Message, notice.Type));
 
             return result;
         }
 
         /// <summary>
-        /// Teams whose project nobody has finished judging. Closing the round now would
-        /// count them as zero and eliminate them.
+        /// Results need scores. Without criteria that give points every team would pass with
+        /// zero, and a project nobody has finished judging would count as zero.
         /// </summary>
-        private static ServiceResult? RefuseIfUnscored(IEnumerable<Team> teams, Guid roundId, bool hasCriteria)
+        private static ServiceResult? RefuseIfNotReady(
+            Round round, IEnumerable<Criteria> criteria, IEnumerable<Team> teams, bool isFinal)
         {
-            if (!hasCriteria) return null;
+            if (!ScoreRules.CanGivePoints(criteria))
+                // A practice round decides nothing, so it may be left unscored.
+                return round.IsCalibration && !isFinal
+                    ? null
+                    : ServiceResult.Conflict(
+                        "InvalidScoringConfiguration",
+                        $"{round.RoundName} has no criteria that give points. Add criteria from the templates before closing it.");
 
             var waiting = teams
-                .Where(t => t.Submissions.Any(s => s.RoundId == roundId && !s.Scores.Any(score => score.IsLocked)))
+                .Where(t => t.Submissions.Any(s => s.RoundId == round.RoundId && !s.Scores.Any(score => score.IsLocked)))
                 .Select(t => t.TeamName)
                 .Order()
                 .ToList();
@@ -350,12 +346,10 @@ namespace SEAL.NET.Services.Implementations
                 // Same pass rule the intermediate rounds use. Without it the final
                 // round only ranked teams and left every one of them Approved, so a
                 // team that finished below the bar was never marked Eliminated.
-                var finalCriteriaWeightSum = await _context.Criteria
-                    .Where(c => c.RoundId == roundId)
-                    .SumAsync(c => (decimal?)c.Weight) ?? 0m;
-                var finalThreshold = ScoreRules.PassThreshold(currentRound, finalCriteriaWeightSum);
+                var finalCriteria = await _context.Criteria.Where(c => c.RoundId == roundId).ToListAsync();
+                var finalThreshold = ScoreRules.PassThreshold(currentRound, finalCriteria.Sum(c => c.Weight));
 
-                var finalRefusal = RefuseIfUnscored(finalTeams, roundId, finalCriteriaWeightSum > 0);
+                var finalRefusal = RefuseIfNotReady(currentRound, finalCriteria, finalTeams, isFinal: true);
                 if (finalRefusal != null)
                     return finalRefusal;
 
@@ -488,12 +482,10 @@ namespace SEAL.NET.Services.Implementations
             // PassThreshold we use it; otherwise we derive it from the criteria
             // weights (40% of the weight total). For rounds whose weights sum to 100
             // the derived value is 40, preserving the legacy hard-coded behavior.
-            var criteriaWeightSum = await _context.Criteria
-                .Where(c => c.RoundId == roundId)
-                .SumAsync(c => (decimal?)c.Weight) ?? 0m;
-            var effectiveThreshold = ScoreRules.PassThreshold(currentRound, criteriaWeightSum);
+            var criteria = await _context.Criteria.Where(c => c.RoundId == roundId).ToListAsync();
+            var effectiveThreshold = ScoreRules.PassThreshold(currentRound, criteria.Sum(c => c.Weight));
 
-            var refusal = RefuseIfUnscored(teams, roundId, criteriaWeightSum > 0);
+            var refusal = RefuseIfNotReady(currentRound, criteria, teams, isFinal: false);
             if (refusal != null)
                 return refusal;
 

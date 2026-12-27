@@ -42,17 +42,14 @@ namespace SEAL.NET.Services.Implementations
 
         public async Task<ServiceResult> SubmitScoreAsync(Guid judgeId, CreateScoreRequest request)
         {
-            AuditEntry? audit = null;
-            var result = await LockedTransaction.RunAsync(_context, _logger, LockForScoring(request.SubmissionId), async () =>
+            return await LockedTransaction.RunAsync(_context, _logger, LockForScoring(request.SubmissionId), async () =>
             {
-                (var outcome, audit) = await TrySubmitScoreAsync(judgeId, request);
+                var (outcome, audit) = await TrySubmitScoreAsync(judgeId, request);
+                // In the same transaction, so a score never exists without its audit entry.
+                if (outcome.Outcome == ServiceOutcome.Ok)
+                    await _auditLogService.LogAsync(judgeId, audit!.Action, audit.EntityType, audit.EntityId, audit.Description);
                 return outcome;
             });
-
-            if (result.Outcome == ServiceOutcome.Ok)
-                await _auditLogService.LogAsync(judgeId, audit!.Action, audit.EntityType, audit.EntityId, audit.Description);
-
-            return result;
         }
 
         private async Task<(ServiceResult Result, AuditEntry? Audit)> TrySubmitScoreAsync(
@@ -287,11 +284,14 @@ namespace SEAL.NET.Services.Implementations
             var result = await LockedTransaction.RunAsync(_context, _logger, LockForScoring(request.SubmissionId), async () =>
             {
                 (var outcome, submission) = await TrySaveEvaluationAsync(judgeId, request);
+                // In the same transaction, so a score never exists without its audit entry.
+                if (outcome.Outcome == ServiceOutcome.Ok)
+                    await AuditEvaluationAsync(judgeId, submission!, request.Finalize);
                 return outcome;
             });
 
-            if (result.Outcome == ServiceOutcome.Ok)
-                await AnnounceEvaluationAsync(judgeId, submission!, request.Finalize);
+            if (result.Outcome == ServiceOutcome.Ok && request.Finalize)
+                await AfterCommit.NotifyAsync(_context, _logger, () => NotifyTeamAsync(submission!));
 
             return result;
         }
@@ -394,25 +394,23 @@ namespace SEAL.NET.Services.Implementations
                 : "Draft scores saved successfully."), submission);
         }
 
-        /// <summary>Runs after the commit, so a rolled-back attempt leaves no trace.</summary>
-        private async Task AnnounceEvaluationAsync(Guid judgeId, Submission submission, bool finalized)
+        private Task AuditEvaluationAsync(Guid judgeId, Submission submission, bool finalized)
         {
             var subject = $"evaluation for team '{submission.Team?.TeamName}' in round '{submission.Round?.RoundName}'.";
-            await _auditLogService.LogAsync(
+            return _auditLogService.LogAsync(
                 judgeId,
                 finalized ? "finalize_score" : "save_score_draft",
                 "ScoreEvaluation",
                 submission.SubmissionId.ToString(),
                 finalized ? $"Finalized {subject}" : $"Saved draft {subject}");
+        }
 
-            if (!finalized) return;
-
-            await _notificationService.CreateForUsersAsync(
+        private Task NotifyTeamAsync(Submission submission) =>
+            _notificationService.CreateForUsersAsync(
                 submission.Team!.Members.Select(m => m.UserId),
                 "Your submission has been scored",
                 $"A judge has finalized the evaluation of your submission for round '{submission.Round!.RoundName}'. " +
                 "Open the Submission page to view your score and the judge's feedback.",
                 "success");
-        }
     }
 }
