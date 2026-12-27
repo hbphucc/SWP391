@@ -29,7 +29,7 @@ erDiagram
 - A judge's score for a submission is the sum of `mark / maximum × weight` over the round's criteria.
 - A submission's score is the average over the judges who finalized. Drafts never count.
 - A team's final score is the average over all rounds. A round with no submission counts as zero.
-- Practice (calibration) rounds are left out.
+- Practice (calibration) rounds are left out. Closing one moves every team to the next scored round, whether or not it submitted, and eliminates nobody.
 - Equal scores are ordered by submission time, earlier first. A team that never submitted comes last.
 - To advance, a team must reach the round's pass threshold, or 40% of the total weight when none is set. If the round limits how many advance, only the best ones do.
 - In the last round, ranks and prizes are given per track. A team that is below the threshold, or did not submit to the last round, wins nothing.
@@ -38,7 +38,11 @@ erDiagram
 
 A judge finalizes once every criterion has a mark, which locks all of them. A judge cannot score a team they mentor. A round closes only when every submitted project has a finalized score from at least one judge. After that it takes no more scores or submissions.
 
-A round without criteria that give points cannot be closed, because every team would pass with zero. An event cannot be published or started until all its rounds have such criteria. Practice rounds decide nothing, so they are exempt. Criteria are locked once an event starts, but a round that has none can still be filled from the templates.
+A round without criteria that give points cannot be closed, because every team would pass with zero. An event cannot be published or started until all its rounds have such criteria. Practice rounds decide nothing, so they are exempt, but an event needs at least one scored round.
+
+Criteria are locked once an event starts. A round that gives no points can still be filled from the templates while it is open. That stops once a judge has finalized a score there, because that judge could not score the new criteria. For the same reason, a judge cannot finalize while the round gives no points.
+
+A closed round is never closed again. A team whose round has closed can no longer be approved.
 
 ## Simultaneous requests
 
@@ -50,6 +54,7 @@ Judging locks rows instead. Under serializable transactions, judges scoring diff
 - Judges scoring different teams do not wait for each other.
 - Closing a round waits for scores and submissions being saved, and those that arrive later are refused.
 - Sending a first submission twice at once keeps one.
+- Approving a team shares its round, and adding criteria from templates holds it, so neither can happen halfway through a closing.
 
 Audit entries for scores and submissions are saved in the same transaction as the data. Notifications about scores, submissions and round results are sent only after the commit, so a retry never sends them twice. If sending fails, it is logged and the request still succeeds, because the data is already saved.
 

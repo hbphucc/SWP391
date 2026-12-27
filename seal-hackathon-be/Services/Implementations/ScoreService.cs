@@ -352,6 +352,10 @@ namespace SEAL.NET.Services.Implementations
 
             if (request.Finalize)
             {
+                // Locking now would leave the judge unable to score criteria added later.
+                if (!ScoreRules.CanGivePoints(roundCriteria))
+                    return (ServiceResult.BadRequest("This round has no criteria that give points yet, so scores cannot be finalized."), null);
+
                 // A missing mark would silently count as zero once locked.
                 var scored = distinctScores.Select(s => s.CriteriaId)
                     .Concat(existingScores.Select(s => s.CriteriaId)).ToHashSet();

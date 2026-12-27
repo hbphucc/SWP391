@@ -4,17 +4,22 @@ import { expect, test } from "vitest";
 import { fakeApi, renderPage } from "@/test/helpers";
 import AdminCriteriaView from "./AdminCriteriaView";
 
-const criterion = { criteriaId: "c1", criteriaName: "Quality", weight: 100, maxScore: 10, criterionType: "Unspecified" };
+const criterion = (weight: number) => ({
+  criteriaId: "c1", criteriaName: "Quality", weight, maxScore: 10, criterionType: "Unspecified",
+});
 
 test.each([
-  ["can be filled from the templates when it has none", [], true],
-  ["stay locked when it has some", [criterion], false],
-])("In a running event a round's criteria %s", async (_, criteria, offered) => {
+  { status: "Ongoing", criteria: [], offered: true },
+  { status: "Ongoing", criteria: [criterion(0)], offered: true },
+  { status: "Ongoing", criteria: [criterion(100)], offered: false },
+  { status: "Completed", criteria: [], offered: false },
+  { status: "Cancelled", criteria: [], offered: false },
+])("Templates for a started event: $status, $criteria.length criteria → $offered", async ({ status, criteria, offered }) => {
   fakeApi({ "GET /rounds/r1/criteria": { body: criteria } });
   renderPage(
-    <AdminCriteriaView rounds={[{ roundId: "r1", roundName: "Final" }]} eventName="Event" eventStatus="Ongoing" />,
+    <AdminCriteriaView rounds={[{ roundId: "r1", roundName: "Final" }]} eventName="Event" eventStatus={status} />,
   );
-  if (criteria.length > 0) await screen.findByText("Quality (100%)");
+  if (criteria.length > 0) await screen.findByText(`Quality (${criteria[0].weight}%)`);
 
   await userEvent.click(await screen.findByRole("button", { name: /View Criteria/ }));
 

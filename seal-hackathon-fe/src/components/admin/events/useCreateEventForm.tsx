@@ -115,11 +115,12 @@ export function useCreateEventForm({ refreshEvents, setView }: UseCreateEventFor
 
     if (rounds.length === 0) { message.error("At least one round is required."); return; }
     if (rounds.some((r) => !r.name.trim() || !r.deadline)) { message.error("Every round needs a name and submission deadline."); return; }
-    if (rounds.some((r) => r.criteria.length === 0)) { message.error("Every round must have at least one scoring criteria."); return; }
+    if (rounds.every((r) => r.isCalibration)) { message.error("At least one round must not be a calibration round."); return; }
+    if (rounds.some((r) => !r.isCalibration && r.criteria.length === 0)) { message.error("Every round except a calibration round needs at least one scoring criteria."); return; }
     if (rounds.some((r) => r.criteria.some((c) => !c.name.trim()))) { message.error("Every criteria needs a name."); return; }
     if (rounds.some((r) => {
       const totalWeight = r.criteria.reduce((sum, c) => sum + (Number(c.weight) || 0), 0);
-      return totalWeight !== 100;
+      return r.criteria.length > 0 && totalWeight !== 100;
     })) {
       message.error("The total weight (%) of criteria for each round must equal exactly 100.");
       return;

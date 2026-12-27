@@ -442,7 +442,7 @@ export default function JudgingPortalPage() {
               </div>
               <div>
                 <div className={styles.progressRow}>
-                  <span>{ev.judgedTeams}/{ev.assignedTeams - ev.notSubmittedTeams} scored</span>
+                  <span>{ev.judgedTeams}/{ev.judgedTeams + ev.notJudgedTeams} scored</span>
                   <span>{formatScore(ev.progressPercentage, "0")}%</span>
                 </div>
                 <div className="progress">

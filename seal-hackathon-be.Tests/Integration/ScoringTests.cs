@@ -165,6 +165,20 @@ public class ScoringTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Scores_cannot_be_finalized_while_the_round_gives_no_points()
+    {
+        await using var db = postgres.CreateContext();
+        var scene = Arrange(db);
+        scene.Criteria.Weight = 0;
+        var judge = scene.Competition.AddJudge(scene.Round);
+        await scene.Competition.SaveAsync();
+
+        Assert.Equal(ServiceOutcome.BadRequest, (await SaveAsync(db, scene, judge, 7, finalize: true)).Outcome);
+        Assert.Empty(await StoredScoresAsync(scene));
+        Assert.Equal(ServiceOutcome.Ok, (await SaveAsync(db, scene, judge, 7, finalize: false)).Outcome);
+    }
+
+    [Fact]
     public async Task Two_first_drafts_at_the_same_moment_keep_one_score()
     {
         await using var arrange = postgres.CreateContext();

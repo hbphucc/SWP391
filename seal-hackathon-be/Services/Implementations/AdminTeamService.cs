@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using SEAL.NET.Data;
 using SEAL.NET.DTOs.Team;
+using SEAL.NET.Models.Entities;
 using SEAL.NET.Models.Enums;
 using SEAL.NET.Services.Common;
 using SEAL.NET.Services.Interfaces;
@@ -12,15 +13,18 @@ namespace SEAL.NET.Services.Implementations
         private readonly ApplicationDbContext _context;
         private readonly INotificationService _notificationService;
         private readonly IAuditLogService _auditLogService;
+        private readonly ILogger<AdminTeamService> _logger;
 
         public AdminTeamService(
             ApplicationDbContext context,
             INotificationService notificationService,
-            IAuditLogService auditLogService)
+            IAuditLogService auditLogService,
+            ILogger<AdminTeamService> logger)
         {
             _context = context;
             _notificationService = notificationService;
             _auditLogService = auditLogService;
+            _logger = logger;
         }
 
         public async Task<ServiceResult> GetTeamsAsync()
@@ -65,27 +69,51 @@ namespace SEAL.NET.Services.Implementations
 
         public async Task<ServiceResult> ApproveTeamAsync(Guid? actorUserId, Guid teamId)
         {
+            Team? team = null;
+            // Shares the team's round, so a team cannot be approved into a round that is being closed.
+            FormattableString lockRound = $"""
+                SELECT 1 FROM "Rounds" r JOIN "Teams" t ON t."CurrentRoundId" = r."RoundId"
+                WHERE t."TeamId" = {teamId} FOR SHARE OF r
+                """;
+            var result = await LockedTransaction.RunAsync(_context, _logger, lockRound, async () =>
+            {
+                (var outcome, team) = await TryApproveTeamAsync(actorUserId, teamId);
+                return outcome;
+            });
+
+            if (result.Outcome == ServiceOutcome.Ok)
+                await AfterCommit.NotifyAsync(_context, _logger, () => _notificationService.CreateForUsersAsync(
+                    team!.Members.Select(m => m.UserId),
+                    "Team approved",
+                    $"Team {team.TeamName} has been approved.",
+                    "team"));
+
+            return result;
+        }
+
+        private async Task<(ServiceResult Result, Team? Team)> TryApproveTeamAsync(Guid? actorUserId, Guid teamId)
+        {
             var team = await _context.Teams
                 .Include(t => t.Members)
+                .Include(t => t.CurrentRound)
                 .FirstOrDefaultAsync(t => t.TeamId == teamId);
 
             if (team == null)
-                return ServiceResult.NotFound("Team not found.");
+                return (ServiceResult.NotFound("Team not found."), null);
 
             if (team.Status == TeamStatus.Rejected || team.Status == TeamStatus.Eliminated)
-                return ServiceResult.BadRequest("Cannot approve a team that has been rejected or eliminated.");
+                return (ServiceResult.BadRequest("Cannot approve a team that has been rejected or eliminated."), null);
+
+            if (team.CurrentRound?.IsCompleted == true)
+                return (ServiceResult.BadRequest(
+                    $"{team.CurrentRound.RoundName} has already closed, so this team can no longer take part."), null);
 
             if (team.Members.Count < 3 || team.Members.Count > 5)
-                return ServiceResult.BadRequest("Team must have 3 to 5 members before approval.");
+                return (ServiceResult.BadRequest("Team must have 3 to 5 members before approval."), null);
 
             team.Status = TeamStatus.Approved;
 
             await _context.SaveChangesAsync();
-            await _notificationService.CreateForUsersAsync(
-                team.Members.Select(m => m.UserId),
-                "Team approved",
-                $"Team {team.TeamName} has been approved.",
-                "team");
             await _auditLogService.LogAsync(
                 actorUserId,
                 "approve_team",
@@ -93,7 +121,7 @@ namespace SEAL.NET.Services.Implementations
                 team.TeamId.ToString(),
                 $"Approved team {team.TeamName}.");
 
-            return ServiceResult.OkMessage("Team approved successfully.");
+            return (ServiceResult.OkMessage("Team approved successfully."), team);
         }
 
         public async Task<ServiceResult> RejectTeamAsync(Guid? actorUserId, Guid teamId)

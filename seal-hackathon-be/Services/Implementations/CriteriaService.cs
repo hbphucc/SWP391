@@ -11,10 +11,12 @@ namespace SEAL.NET.Services.Implementations
     public class CriteriaService : ICriteriaService
     {
         private readonly ApplicationDbContext _context;
+        private readonly ILogger<CriteriaService> _logger;
 
-        public CriteriaService(ApplicationDbContext context)
+        public CriteriaService(ApplicationDbContext context, ILogger<CriteriaService> logger)
         {
             _context = context;
+            _logger = logger;
         }
 
         public async Task<ServiceResult> GetCriteriaAsync(Guid roundId)
@@ -240,7 +242,14 @@ namespace SEAL.NET.Services.Implementations
         /// UpdateTemplateAsync for why. Once the event has started this only works for a
         /// round that has no usable criteria, which could otherwise never be closed.
         /// </summary>
-        public async Task<ServiceResult> ApplyTemplatesAsync(Guid roundId, ApplyCriteriaTemplateRequest request)
+        public Task<ServiceResult> ApplyTemplatesAsync(Guid roundId, ApplyCriteriaTemplateRequest request)
+        {
+            // Holds the round, so a judge cannot finalize, nor an admin close it, halfway through.
+            FormattableString lockRound = $"""SELECT 1 FROM "Rounds" WHERE "RoundId" = {roundId} FOR UPDATE""";
+            return LockedTransaction.RunAsync(_context, _logger, lockRound, () => TryApplyTemplatesAsync(roundId, request));
+        }
+
+        private async Task<ServiceResult> TryApplyTemplatesAsync(Guid roundId, ApplyCriteriaTemplateRequest request)
         {
             var round = await _context.Rounds.AsNoTracking()
                 .Include(r => r.Event)
@@ -249,8 +258,14 @@ namespace SEAL.NET.Services.Implementations
             if (round == null)
                 return ServiceResult.NotFound("Round not found.");
 
-            if (IsEventLocked(round.Event) && ScoreRules.CanGivePoints(round.CriteriaList))
+            var isOver = round.IsCompleted || round.Event.Status is EventStatus.Completed or EventStatus.Cancelled;
+            if (isOver || (IsEventLocked(round.Event) && ScoreRules.CanGivePoints(round.CriteriaList)))
                 return ServiceResult.BadRequest("Cannot modify criteria after the event has started or finished.");
+
+            // That judge could not score the new criteria, and the round would close without those marks.
+            if (await _context.Scores.AnyAsync(s => s.IsLocked && s.Submission!.RoundId == roundId))
+                return ServiceResult.BadRequest(
+                    "A judge has already finalized scores in this round, so its criteria can no longer change.");
 
             if (request.TemplateIds.Count == 0)
                 return ServiceResult.BadRequest("Select at least one template to apply.");

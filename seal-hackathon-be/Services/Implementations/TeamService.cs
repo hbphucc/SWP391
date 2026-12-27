@@ -359,8 +359,9 @@ namespace SEAL.NET.Services.Implementations
                     return (ServiceResult.BadRequest("Selected mentor has not registered for this event."), null, []);
             }
 
+            // A practice round that has ended is skipped: its teams have moved on.
             var firstRound = await _context.Rounds
-                .Where(r => r.EventId == eventId)
+                .Where(r => r.EventId == eventId && !(r.IsCalibration && r.IsCompleted))
                 .OrderBy(r => r.RoundOrder)
                 .FirstOrDefaultAsync();
 

@@ -129,7 +129,7 @@ namespace SEAL.NET.Services.Implementations
             // the same way whichever round is being added, and never pushes a team
             // past a round it has not competed in.
             var openingRound = await _context.Rounds
-                .Where(r => r.EventId == eventId)
+                .Where(r => r.EventId == eventId && !(r.IsCalibration && r.IsCompleted))
                 .OrderBy(r => r.RoundOrder)
                 .Select(r => new { r.RoundId, r.RoundName })
                 .FirstAsync();
@@ -270,15 +270,12 @@ namespace SEAL.NET.Services.Implementations
         /// zero, and a project nobody has finished judging would count as zero.
         /// </summary>
         private static ServiceResult? RefuseIfNotReady(
-            Round round, IEnumerable<Criteria> criteria, IEnumerable<Team> teams, bool isFinal)
+            Round round, IEnumerable<Criteria> criteria, IEnumerable<Team> teams)
         {
             if (!ScoreRules.CanGivePoints(criteria))
-                // A practice round decides nothing, so it may be left unscored.
-                return round.IsCalibration && !isFinal
-                    ? null
-                    : ServiceResult.Conflict(
-                        "InvalidScoringConfiguration",
-                        $"{round.RoundName} has no criteria that give points. Add criteria from the templates before closing it.");
+                return ServiceResult.Conflict(
+                    "InvalidScoringConfiguration",
+                    $"{round.RoundName} has no criteria that give points. Add criteria from the templates before closing it.");
 
             var waiting = teams
                 .Where(t => t.Submissions.Any(s => s.RoundId == round.RoundId && !s.Scores.Any(score => score.IsLocked)))
@@ -308,6 +305,10 @@ namespace SEAL.NET.Services.Implementations
             if (hostEvent != null && hostEvent.Status == EventStatus.Completed)
                 return ServiceResult.BadRequest("This event has already been completed.");
 
+            // Its results are out. Closing it again would judge a team that was not part of them.
+            if (currentRound.IsCompleted)
+                return ServiceResult.BadRequest("This round has already been closed.");
+
             var nextRound = await _context.Rounds
                 .Where(r => r.EventId == currentRound.EventId &&
                             r.RoundOrder > currentRound.RoundOrder &&
@@ -315,6 +316,9 @@ namespace SEAL.NET.Services.Implementations
                             !r.IsCalibration)
                 .OrderBy(r => r.RoundOrder)
                 .FirstOrDefaultAsync();
+
+            if (currentRound.IsCalibration)
+                return await ClosePracticeRoundAsync(currentRound, nextRound, notices);
 
             if (nextRound == null)
             {
@@ -349,7 +353,7 @@ namespace SEAL.NET.Services.Implementations
                 var finalCriteria = await _context.Criteria.Where(c => c.RoundId == roundId).ToListAsync();
                 var finalThreshold = ScoreRules.PassThreshold(currentRound, finalCriteria.Sum(c => c.Weight));
 
-                var finalRefusal = RefuseIfNotReady(currentRound, finalCriteria, finalTeams, isFinal: true);
+                var finalRefusal = RefuseIfNotReady(currentRound, finalCriteria, finalTeams);
                 if (finalRefusal != null)
                     return finalRefusal;
 
@@ -485,7 +489,7 @@ namespace SEAL.NET.Services.Implementations
             var criteria = await _context.Criteria.Where(c => c.RoundId == roundId).ToListAsync();
             var effectiveThreshold = ScoreRules.PassThreshold(currentRound, criteria.Sum(c => c.Weight));
 
-            var refusal = RefuseIfNotReady(currentRound, criteria, teams, isFinal: false);
+            var refusal = RefuseIfNotReady(currentRound, criteria, teams);
             if (refusal != null)
                 return refusal;
 
@@ -592,31 +596,7 @@ namespace SEAL.NET.Services.Implementations
             currentRound.IsCompleted = true;
             await _context.SaveChangesAsync();
 
-            // After advance, how many teams in the new round have no judge yet?
-            // A judge can be assigned per-team (TeamId != null) or category-wide
-            // (TeamId == null) — both cover a team. We surface this count so the
-            // admin UI can prompt "N teams have no judge for {nextRound} yet."
-            var teamsInNextRound = await _context.Teams
-                .Where(t => t.CurrentRoundId == nextRound.RoundId && t.Status == TeamStatus.Approved)
-                .Select(t => new { t.TeamId, t.CategoryId })
-                .ToListAsync();
-
-            var categoryWideJudgedCategories = await _context.JudgeAssignments
-                .Where(ja => ja.RoundId == nextRound.RoundId && ja.TeamId == null)
-                .Select(ja => ja.CategoryId)
-                .Distinct()
-                .ToListAsync();
-
-            var perTeamJudgedTeamIds = await _context.JudgeAssignments
-                .Where(ja => ja.RoundId == nextRound.RoundId && ja.TeamId != null)
-                .Select(ja => ja.TeamId!.Value)
-                .Distinct()
-                .ToListAsync();
-
-            var teamsNeedingJudges = teamsInNextRound
-                .Where(t => !categoryWideJudgedCategories.Contains(t.CategoryId) &&
-                            !perTeamJudgedTeamIds.Contains(t.TeamId))
-                .Count();
+            var teamsNeedingJudges = await CountTeamsWithoutJudgeAsync(nextRound);
 
             var successMessage = currentRound.MaxTeamsAdvancing > 0
                 ? $"Round advanced successfully. Selected the top {currentRound.MaxTeamsAdvancing} teams based on scores."
@@ -639,6 +619,77 @@ namespace SEAL.NET.Services.Implementations
                 advancedTeams,
                 eliminatedTeams
             });
+        }
+
+        /// <summary>
+        /// A practice round decides nothing: every team moves on, with or without a
+        /// submission or a score, and nobody is eliminated.
+        /// </summary>
+        private async Task<ServiceResult> ClosePracticeRoundAsync(Round practice, Round? nextRound, List<Notice> notices)
+        {
+            // Teams still waiting for approval move too, or they would be left in a closed round.
+            var teams = await _context.Teams
+                .Include(t => t.Members)
+                .Where(t => t.CurrentRoundId == practice.RoundId &&
+                            (t.Status == TeamStatus.Approved || t.Status == TeamStatus.Pending))
+                .ToListAsync();
+
+            if (teams.Count > 0 && nextRound == null)
+                return ServiceResult.Conflict(
+                    "NoScoredRound",
+                    $"{practice.RoundName} is a practice round and no scored round follows it. Add one before closing it.");
+
+            foreach (var team in teams)
+            {
+                team.CurrentRoundId = nextRound!.RoundId;
+                if (team.Status == TeamStatus.Approved)
+                    notices.Add(new Notice(
+                        team.Members.Select(m => m.UserId).ToList(),
+                        "Practice round finished",
+                        $"{practice.RoundName} has ended. Team {team.TeamName} continues to {nextRound.RoundName}.",
+                        "round_advance"));
+            }
+
+            practice.IsCompleted = true;
+            await _context.SaveChangesAsync();
+
+            return ServiceResult.Ok(new
+            {
+                message = "Practice round closed. No team was eliminated.",
+                fromRound = new { practice.RoundId, practice.RoundName },
+                toRound = nextRound == null ? null : new { nextRound.RoundId, nextRound.RoundName },
+                teamsNeedingJudges = nextRound == null ? 0 : await CountTeamsWithoutJudgeAsync(nextRound),
+                advancedTeams = teams.Select(t => new { t.TeamId, t.TeamName, categoryId = t.CategoryId }),
+                eliminatedTeams = Array.Empty<object>()
+            });
+        }
+
+        private async Task<int> CountTeamsWithoutJudgeAsync(Round nextRound)
+        {
+            // After advance, how many teams in the new round have no judge yet?
+            // A judge can be assigned per-team (TeamId != null) or category-wide
+            // (TeamId == null) — both cover a team. We surface this count so the
+            // admin UI can prompt "N teams have no judge for {nextRound} yet."
+            var teamsInNextRound = await _context.Teams
+                .Where(t => t.CurrentRoundId == nextRound.RoundId && t.Status == TeamStatus.Approved)
+                .Select(t => new { t.TeamId, t.CategoryId })
+                .ToListAsync();
+
+            var categoryWideJudgedCategories = await _context.JudgeAssignments
+                .Where(ja => ja.RoundId == nextRound.RoundId && ja.TeamId == null)
+                .Select(ja => ja.CategoryId)
+                .Distinct()
+                .ToListAsync();
+
+            var perTeamJudgedTeamIds = await _context.JudgeAssignments
+                .Where(ja => ja.RoundId == nextRound.RoundId && ja.TeamId != null)
+                .Select(ja => ja.TeamId!.Value)
+                .Distinct()
+                .ToListAsync();
+
+            return teamsInNextRound
+                .Count(t => !categoryWideJudgedCategories.Contains(t.CategoryId) &&
+                            !perTeamJudgedTeamIds.Contains(t.TeamId));
         }
     }
 }

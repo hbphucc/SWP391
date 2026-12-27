@@ -4,9 +4,10 @@ import { expect, test, vi } from "vitest";
 import { fakeApi, renderPage } from "@/test/helpers";
 import JudgingPortalPage from "./JudgingPortalPage";
 
+const nav = vi.hoisted(() => ({ search: "" }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
-  useSearchParams: () => new URLSearchParams("tab=queue"),
+  useSearchParams: () => new URLSearchParams(nav.search),
   usePathname: () => "/dashboard/judging",
 }));
 vi.mock("@/components/AuthProvider", () => ({ useAuth: () => ({ user: { roles: ["Judge"] }, isLoading: false }) }));
@@ -19,6 +20,7 @@ const team = {
 };
 
 test("Not Scored lists only teams that can still be scored", async () => {
+  nav.search = "tab=queue";
   fakeApi({
     "GET /judge/dashboard": { body: { stats: {}, events: [] } },
     "GET /judge/kick-requests": { body: [] },
@@ -35,4 +37,20 @@ test("Not Scored lists only teams that can still be scored", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Not Scored" }));
   expect(screen.getByText("Still open")).toBeInTheDocument();
   expect(screen.queryByText("Missed")).not.toBeInTheDocument();
+});
+
+test("An event's count and its percentage agree when a closed round was missed", async () => {
+  nav.search = "tab=progress";
+  fakeApi({
+    "GET /judge/dashboard": { body: { stats: {}, events: [{
+      eventId: "e1", eventName: "Event", eventStatus: "Ongoing", eventStartDate: null, eventEndDate: null,
+      currentRoundId: "r1", currentRoundName: "Round", judgingDeadline: null,
+      assignedTeams: 2, judgedTeams: 1, notJudgedTeams: 0, notSubmittedTeams: 0, progressPercentage: 100,
+    }] } },
+    "GET /judge/kick-requests": { body: [] },
+    "GET /judge/teams": { body: [] },
+  });
+  renderPage(<JudgingPortalPage />);
+
+  expect(await screen.findByText("1/1 scored")).toBeInTheDocument();
 });

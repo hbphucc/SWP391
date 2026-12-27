@@ -270,8 +270,12 @@ export function useAdminEventsData() {
 
   const handleAdvanceRound = async (round: RoundDto, isFinal: boolean = false) => {
     const roundId = round.roundId;
-    const confirmTitle = isFinal ? "End the competition?" : "Advance this round?";
-    const confirmContent = isFinal
+    const confirmTitle = round.isCalibration
+      ? "End this practice round?"
+      : isFinal ? "End the competition?" : "Advance this round?";
+    const confirmContent = round.isCalibration
+      ? "Every team moves on to the next scored round. Nobody is eliminated."
+      : isFinal
       ? "The system will calculate average scores, rank all teams, award prizes, and send notifications."
       : round.maxTeamsAdvancing > 0
         ? `The top ${round.maxTeamsAdvancing} teams (by average score) will move to the next round; others will be eliminated.`

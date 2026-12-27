@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using SEAL.NET.Data;
 using SEAL.NET.Models.Entities;
 using SEAL.NET.Tests.Support;
 
@@ -67,6 +69,43 @@ public sealed class ApiContractTests(PostgresFixture postgres) : IAsyncLifetime
             last = await visitor.PostAsJsonAsync("/api/auth/login", new { email = "a@test.local", password = "wrong" });
 
         await AssertErrorAsync(last, HttpStatusCode.TooManyRequests, "TooManyRequests");
+    }
+
+    [Fact]
+    public async Task A_practice_round_stays_one_from_creation_to_editing()
+    {
+        var (admin, _) = await _api.SignInAsync("Admin");
+        var start = DateTime.UtcNow.AddDays(3);
+        object Round(string name, int order, bool isCalibration) => new
+        {
+            roundName = name, roundOrder = order, isCalibration, submissionDeadline = start.AddDays(order)
+        };
+
+        var created = await admin.PostAsJsonAsync("/api/events", new
+        {
+            eventName = "Event",
+            registrationStartDate = start.AddDays(-2),
+            registrationEndDate = start.AddDays(-1),
+            startDate = start,
+            endDate = start.AddDays(9),
+            rounds = new[] { Round("Practice", 1, true), Round("Final", 2, false) }
+        });
+        created.EnsureSuccessStatusCode();
+
+        // The edit form sends back what it was given, so the flag has to be in the answer.
+        async Task<List<JsonElement>> RoundsAsync() =>
+            (await admin.GetFromJsonAsync<JsonElement>("/api/events")).EnumerateArray().Single()
+                .GetProperty("rounds").EnumerateArray().ToList();
+        var rounds = await RoundsAsync();
+        Assert.Equal([true, false], rounds.Select(r => r.GetProperty("isCalibration").GetBoolean()));
+        Assert.All(rounds, r => Assert.False(r.GetProperty("isCompleted").GetBoolean()));
+
+        await using (var db = new ApplicationDbContext(
+            new DbContextOptionsBuilder<ApplicationDbContext>().UseNpgsql(_connectionString).Options))
+        {
+            await db.Rounds.Where(r => r.RoundOrder == 1).ExecuteUpdateAsync(r => r.SetProperty(x => x.IsCompleted, true));
+        }
+        Assert.Equal([true, false], (await RoundsAsync()).Select(r => r.GetProperty("isCompleted").GetBoolean()));
     }
 
     [Fact]

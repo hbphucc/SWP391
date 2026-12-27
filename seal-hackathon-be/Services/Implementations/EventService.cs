@@ -156,6 +156,7 @@ namespace SEAL.NET.Services.Implementations
                     RoundOrder = r.RoundOrder,
                     MaxTeamsAdvancing = r.MaxTeamsAdvancing,
                     PassThreshold = r.PassThreshold,
+                    IsCalibration = r.IsCalibration,
                     PromptDocumentId = r.PromptDocumentId
                 };
                 _context.Rounds.Add(newRound);
@@ -275,6 +276,9 @@ namespace SEAL.NET.Services.Implementations
                 .Where(r => r.EventId == eventId && !r.IsCalibration)
                 .OrderBy(r => r.RoundOrder)
                 .ToListAsync();
+            if (rounds.Count == 0)
+                return "The event needs at least one round that is not a practice round.";
+
             var missing = rounds.Where(r => !ScoreRules.CanGivePoints(r.CriteriaList)).Select(r => r.RoundName).ToList();
 
             return missing.Count == 0
@@ -438,6 +442,8 @@ namespace SEAL.NET.Services.Implementations
                         SubmissionDeadline = r.SubmissionDeadline,
                         HasSubmissions = r.Submissions.Any(),
                         PassThreshold = r.PassThreshold,
+                        IsCalibration = r.IsCalibration,
+                        IsCompleted = r.IsCompleted,
                         PromptDocumentId = r.PromptDocumentId,
                         PromptFileName = r.PromptDocument?.FileName
                     }).ToList()

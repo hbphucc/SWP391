@@ -9,6 +9,8 @@ namespace SEAL.NET.DTOs.Round
         public DateTime? SubmissionDeadline { get; set; }
         public bool HasSubmissions { get; set; }
         public decimal? PassThreshold { get; set; }
+        public bool IsCalibration { get; set; }
+        public bool IsCompleted { get; set; }
         
         public Guid? PromptDocumentId { get; set; }
         public string? PromptFileName { get; set; }
