@@ -6,14 +6,15 @@ using SEAL.NET.Models.Enums;
 namespace SEAL.NET.Data
 {
     /// <summary>
-    /// Fills an empty site with one finished event and one open for registration, so a
-    /// visitor sees every screen with something on it. Runs only when <c>DemoData:Enabled</c>
-    /// is set. Every person is invented and every address is on example.com.
+    /// Fills an empty site with a finished event, one open for registration and one being
+    /// judged, so a visitor sees every screen with something on it and can try scoring.
+    /// Runs only when <c>DemoData:Enabled</c> is set. Every person is invented and every address is on example.com.
     /// </summary>
     public sealed class DemoSeeder(ApplicationDbContext context, IPasswordHasher<ApplicationUser> hasher)
     {
         public static readonly Guid FinishedEventId = new("5ea10000-0000-4000-8000-000000000001");
         public static readonly Guid OpenEventId = new("5ea10000-0000-4000-8000-000000000002");
+        public static readonly Guid JudgingEventId = new("5ea10000-0000-4000-8000-000000000003");
 
         private sealed record CriterionPlan(string Name, string Description, decimal Weight, CriterionType Type);
 
@@ -59,14 +60,19 @@ namespace SEAL.NET.Data
             _roles = await context.Roles.ToDictionaryAsync(r => r.Name!, r => r.Id);
             var tracks = await context.Tracks.ToDictionaryAsync(t => t.Name, t => t.TrackId);
 
-            AddFinishedEvent(tracks);
+            var lecturer = AddStaff("Judge", "demo.judge1", "Hoàng Văn Sơn", JudgeType.Internal);
+            var engineer = AddStaff("Judge", "demo.judge2", "Lâm Tuyết Nga", JudgeType.Guest);
+
+            AddFinishedEvent(tracks, lecturer, engineer);
             AddOpenEvent(tracks);
+            AddJudgingEvent(tracks, lecturer, engineer);
 
             // One save, so a failure leaves nothing half-made for the check above to trust.
             await context.SaveChangesAsync();
         }
 
-        private void AddFinishedEvent(Dictionary<string, Guid> tracks)
+        private void AddFinishedEvent(
+            Dictionary<string, Guid> tracks, ApplicationUser lecturer, ApplicationUser engineer)
         {
             var start = _today.AddDays(-30);
             var competition = new Event
@@ -85,8 +91,6 @@ namespace SEAL.NET.Data
             var final = AddRound(competition, "Final", 2, start.AddDays(8).AddHours(17));
             AddPrizes(competition);
 
-            var lecturer = AddStaff("Judge", "demo.judge1", "Hoàng Văn Sơn", JudgeType.Internal);
-            var engineer = AddStaff("Judge", "demo.judge2", "Lâm Tuyết Nga", JudgeType.Guest);
             var mentor = AddStaff("Mentor", "demo.mentor", "Đinh Công Thành");
             competition.RegisteredJudges.AddRange([lecturer, engineer]);
             competition.RegisteredMentors.Add(mentor);
@@ -135,6 +139,15 @@ namespace SEAL.NET.Data
         private void AddScoredSubmission(
             string project, decimal[] marks, Team team, Round round, ApplicationUser lecturer, ApplicationUser engineer)
         {
+            var submission = AddSubmission(project, team, round, hoursBeforeDeadline: 4);
+
+            // The judges differ by half a mark either way: close, but not suspiciously equal.
+            foreach (var (judge, difference) in new[] { (lecturer, -0.5m), (engineer, 0.5m) })
+                AddScores(submission, judge, marks.Select(mark => mark + difference), isLocked: true);
+        }
+
+        private Submission AddSubmission(string project, Team team, Round round, int hoursBeforeDeadline)
+        {
             var submission = new Submission
             {
                 Title = project,
@@ -143,19 +156,72 @@ namespace SEAL.NET.Data
                 RepositoryUrl = "https://example.com/repository",
                 DemoUrl = "https://example.com/demo",
                 SlideUrl = "https://example.com/slides",
-                SubmittedAt = round.SubmissionDeadline!.Value.AddHours(-4)
+                SubmittedAt = round.SubmissionDeadline!.Value.AddHours(-hoursBeforeDeadline)
             };
             context.Add(submission);
+            return submission;
+        }
 
-            // The judges differ by half a mark either way: close, but not suspiciously equal.
-            foreach (var (judge, difference) in new[] { (lecturer, -0.5m), (engineer, 0.5m) })
-                foreach (var (criteria, mark) in round.CriteriaList.Zip(marks))
-                    context.Add(new Score
-                    {
-                        Submission = submission, Judge = judge, Criteria = criteria, IsLocked = true,
-                        ScoreValue = mark + difference,
-                        CreatedAt = round.SubmissionDeadline!.Value.AddHours(6)
-                    });
+        private void AddScores(Submission submission, ApplicationUser judge, IEnumerable<decimal> marks, bool isLocked)
+        {
+            foreach (var (criteria, mark) in submission.Round.CriteriaList.Zip(marks))
+                context.Add(new Score
+                {
+                    Submission = submission, Judge = judge, Criteria = criteria, IsLocked = isLocked,
+                    ScoreValue = mark,
+                    CreatedAt = submission.Round.SubmissionDeadline!.Value.AddHours(6)
+                });
+        }
+
+        /// <summary>
+        /// Submissions are in and one judge is done. The other has one draft and three teams
+        /// left, so signing in as <c>demo.judge1</c> and finalizing visibly moves the ranking.
+        /// </summary>
+        private void AddJudgingEvent(
+            Dictionary<string, Guid> tracks, ApplicationUser lecturer, ApplicationUser engineer)
+        {
+            var start = _today.AddDays(-4);
+            var competition = new Event
+            {
+                EventId = JudgingEventId,
+                EventName = "Health Tech Hackathon (sample)",
+                Description = "Sample data. Projects are in and the judges are scoring them.",
+                RegistrationStartDate = start.AddDays(-30),
+                RegistrationEndDate = start.AddDays(-3),
+                StartDate = start,
+                EndDate = start.AddDays(30),
+                Status = EventStatus.Ongoing,
+                CreatedAt = start.AddDays(-35)
+            };
+            var qualifier = AddRound(competition, "Qualifier", 1, start.AddDays(3).AddHours(17));
+            AddRound(competition, "Final", 2, start.AddDays(28).AddHours(17));
+            AddPrizes(competition);
+            competition.RegisteredJudges.AddRange([lecturer, engineer]);
+            context.Add(competition);
+
+            var web = AddCategory(competition, "Web Development", tracks);
+            foreach (var judge in new[] { lecturer, engineer })
+                context.Add(new JudgeAssignment { Round = qualifier, Category = web, Judge = judge });
+
+            // The first two are level, so the earlier submission is ranked higher.
+            (string Name, string Project, string[] Members, decimal[] Marks, int HoursEarly)[] plans =
+            [
+                ("Pulse Point", "Clinic queue tracker", ["Lưu Hải Yến", "Đoàn Minh Nhật", "Trần Gia Bảo"], [8, 8, 8], 20),
+                ("Med Minders", "Medicine reminders", ["Nguyễn Thảo Vy", "Phùng Anh Dũng", "Lê Khánh An"], [8, 8, 8], 3),
+                ("Calm Corner", "Student wellbeing journal", ["Võ Thành Đạt", "Hoàng Lan Chi", "Bạch Tuấn Kiệt"], [7, 6, 8], 9),
+                ("Fit Folk", "Campus running groups", ["Đinh Ngọc Hân", "Tăng Quốc Huy", "Phạm Như Ý"], [6, 5, 7], 6)
+            ];
+
+            foreach (var plan in plans)
+            {
+                var team = AddTeam(plan.Name, web, plan.Members, start.AddDays(-8));
+                team.Status = TeamStatus.Approved;
+                team.CurrentRound = qualifier;
+                var submission = AddSubmission(plan.Project, team, qualifier, plan.HoursEarly);
+                AddScores(submission, engineer, plan.Marks, isLocked: true);
+                if (plan.Name == "Fit Folk")
+                    AddScores(submission, lecturer, [9, 9, 9], isLocked: false);
+            }
         }
 
         private void AddOpenEvent(Dictionary<string, Guid> tracks)
