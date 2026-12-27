@@ -39,6 +39,43 @@ public class RankingTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task The_event_report_puts_a_team_without_a_submission_last()
+    {
+        await using var db = postgres.CreateContext();
+        var competition = new Competition(db);
+        var round = competition.AddRound();
+        var criteria = competition.AddCriteria(round, weight: 100, maxScore: 10);
+        var absent = competition.AddTeam("absent"); // registered first, never submitted
+        absent.CreatedAt = DateTime.UtcNow.AddDays(-9);
+        var submitted = competition.AddTeam("submitted");
+        competition.AddScore(competition.AddSubmission(submitted, round), competition.AddJudge(round), criteria, 0);
+        await competition.SaveAsync();
+
+        var report = JsonSerializer.SerializeToElement(
+            await new RankingService(db).GetEventReportAsync(competition.Event.EventId));
+
+        Assert.Equal([submitted.TeamId, absent.TeamId], report.EnumerateArray().Select(r => r.GetProperty("teamId").GetGuid()));
+    }
+
+    [Fact]
+    public async Task The_calibration_chart_leaves_out_drafts()
+    {
+        await using var db = postgres.CreateContext();
+        var competition = new Competition(db);
+        var round = competition.AddRound(isCalibration: true);
+        var criteria = competition.AddCriteria(round, weight: 100, maxScore: 10);
+        var submission = competition.AddSubmission(competition.AddTeam(), round);
+        competition.AddScore(submission, competition.AddJudge(round), criteria, 6);
+        competition.AddScore(submission, competition.AddJudge(round), criteria, 1, isLocked: false);
+        await competition.SaveAsync();
+
+        var chart = await new AnalyticsService(db).GetCalibrationDistributionAsync(round.RoundId, null, isAdmin: true);
+
+        Assert.Equal(1, chart!.JudgeCount);
+        Assert.Equal(6m, Assert.Single(chart.ByCriterion).Min);
+    }
+
+    [Fact]
     public async Task Teams_are_ordered_by_score_and_ties_go_to_the_earlier_submission()
     {
         await using var db = postgres.CreateContext();
@@ -93,5 +130,42 @@ public class RankingTests(PostgresFixture postgres)
             await new RankingService(db).GetEventOverallRankingAsync(competition.Event.EventId)));
 
         Assert.Equal(40m, row.totalScore); // (80 + 0) / 2
+    }
+
+    [Fact]
+    public async Task Draft_scores_are_left_out_of_every_ranking()
+    {
+        await using var db = postgres.CreateContext();
+        var competition = new Competition(db);
+        var round = competition.AddRound();
+        var criteria = competition.AddCriteria(round, weight: 100, maxScore: 10);
+        var submission = competition.AddSubmission(competition.AddTeam(), round);
+        competition.AddScore(submission, competition.AddJudge(round), criteria, 6);
+        competition.AddScore(submission, competition.AddJudge(round), criteria, 10, isLocked: false);
+        await competition.SaveAsync();
+        var service = new RankingService(db);
+
+        Assert.Equal(60m, Assert.Single(Rows(await service.GetRoundRankingAsync(round.RoundId))).totalScore);
+        Assert.Equal(60m, Assert.Single(Rows(
+            await service.GetCategoryRoundRankingAsync(competition.Category.CategoryId, round.RoundId))).totalScore);
+        Assert.Equal(60m, Assert.Single(Rows(
+            await service.GetEventOverallRankingAsync(competition.Event.EventId))).totalScore);
+    }
+
+    [Fact]
+    public async Task Judge_agreement_counts_finalized_scores_only()
+    {
+        await using var db = postgres.CreateContext();
+        var competition = new Competition(db);
+        var round = competition.AddRound();
+        var criteria = competition.AddCriteria(round, weight: 100, maxScore: 10);
+        var submission = competition.AddSubmission(competition.AddTeam(), round);
+        competition.AddScore(submission, competition.AddJudge(round), criteria, 6);
+        competition.AddScore(submission, competition.AddJudge(round), criteria, 10, isLocked: false);
+        await competition.SaveAsync();
+
+        var agreement = await new AnalyticsService(db).GetInterRaterAsync(competition.Event.EventId);
+
+        Assert.Equal(1, agreement.JudgeCount);
     }
 }

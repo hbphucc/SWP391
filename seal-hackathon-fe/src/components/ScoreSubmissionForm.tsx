@@ -32,7 +32,7 @@ type EvaluationData = {
   submittedAt: string;
   isLocked: boolean;
   team?: { teamId: string; teamName: string; category: string } | null;
-  round?: { roundId: string; roundName: string; passThreshold?: number } | null;
+  round?: { roundId: string; roundName: string; passThreshold?: number; isClosed?: boolean } | null;
   criteria: CriterionItem[];
 };
 
@@ -104,9 +104,13 @@ export default function ScoreSubmissionForm({ submissionId, backHref, readOnly =
   };
 
   const confirmFinalize = () => {
+    // A criterion nobody touched looks the same as a deliberate zero, so name them all.
+    const zeros = data?.criteria.filter((c) => !scores[c.criteriaId]).map((c) => c.criteriaName) ?? [];
     modal.confirm({
       title: "Finalize and lock scores?",
-      content: "Once finalized, scores cannot be changed. Make sure all criteria are scored and your feedback is complete.",
+      content: zeros.length > 0
+        ? `These will be locked with a score of 0: ${zeros.join(", ")}. Once finalized, scores cannot be changed.`
+        : "Once finalized, scores cannot be changed. Make sure your feedback is complete.",
       okText: "Finalize & Lock",
       okButtonProps: { danger: true },
       onOk: () => handleSave(true),
@@ -249,7 +253,7 @@ export default function ScoreSubmissionForm({ submissionId, backHref, readOnly =
               <div className={styles.lockNotice} style={{ background: readOnly ? "rgba(56,189,248,0.08)" : "rgba(16,185,129,0.08)", border: readOnly ? "1px solid rgba(56,189,248,0.2)" : "1px solid rgba(16,185,129,0.2)" }}>
                 {readOnly ? <AlertCircle size={14} style={{ color: "#38bdf8" }} /> : <CheckCircle size={14} style={{ color: "#34d399" }} />}
                 <span style={{ fontSize: "0.8rem", color: readOnly ? "#38bdf8" : "#34d399" }}>
-                  {readOnly ? "Admin read-only view" : "Scores have been finalized."}
+                  {readOnly ? "Admin read-only view" : data.round?.isClosed ? "This round is closed." : "Scores have been finalized."}
                 </span>
               </div>
             )}

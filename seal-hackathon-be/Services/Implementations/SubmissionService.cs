@@ -105,6 +105,9 @@ namespace SEAL.NET.Services.Implementations
             if (round == null)
                 return ServiceResult.NotFound("Round not found.");
 
+            if (round.IsCompleted)
+                return ServiceResult.BadRequest("This round is closed, so it no longer takes submissions.");
+
             if (DateTime.UtcNow > round.SubmissionDeadline)
                 return ServiceResult.BadRequest("Submission deadline has passed.");
 
@@ -192,10 +195,7 @@ namespace SEAL.NET.Services.Implementations
                     .Select(g => new
                     {
                         judgeName = g.First().Judge?.FullName ?? "Judge",
-                        totalScore = Math.Round(g.Sum(sc =>
-                            sc.Criteria == null || sc.Criteria.MaxScore == 0
-                                ? 0
-                                : (sc.ScoreValue / sc.Criteria.MaxScore) * sc.Criteria.Weight), 2),
+                        totalScore = Math.Round(g.Sum(ScoreRules.WeightedMark), 2),
                         criteria = g.Select(sc => new
                         {
                             criteriaName = sc.Criteria?.CriteriaName ?? "",
@@ -222,7 +222,7 @@ namespace SEAL.NET.Services.Implementations
                     evaluation = new
                     {
                         isScored = judges.Count > 0,
-                        averageScore = judges.Count > 0 ? Math.Round(judges.Average(j => j.totalScore), 2) : 0,
+                        averageScore = Math.Round(ScoreRules.SubmissionScore(s), 2),
                         judges
                     }
                 };

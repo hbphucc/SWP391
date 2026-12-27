@@ -26,7 +26,7 @@ namespace SEAL.NET.Services.Implementations
                 SubmittedTeams = teams.Count(t => t.SubmissionStatus == JudgingStatuses.Submitted),
                 NotSubmittedTeams = teams.Count(t => t.SubmissionStatus == JudgingStatuses.NotSubmitted),
                 JudgedTeams = teams.Count(t => t.JudgingStatus == JudgingStatuses.Judged || t.JudgingStatus == JudgingStatuses.InProgress),
-                NotJudgedTeams = teams.Count(t => t.JudgingStatus == JudgingStatuses.NotJudged),
+                NotJudgedTeams = teams.Count(AwaitsScore),
                 OngoingEvents = teams
                     .Where(t => t.EventStatus == nameof(EventStatus.Ongoing))
                     .Select(t => t.EventId)
@@ -46,11 +46,8 @@ namespace SEAL.NET.Services.Implementations
                 : Math.Round(stats.JudgedTeams * 100.0 / stats.SubmittedTeams, 1);
 
             stats.NearestDeadline = teams
-                .Where(t => t.RoundDeadline.HasValue && t.RoundDeadline.Value >= DateTime.UtcNow)
-                .Select(t => t.RoundDeadline!.Value)
-                .DefaultIfEmpty()
-                .Min();
-            if (stats.NearestDeadline == default) stats.NearestDeadline = null;
+                .Where(t => t.RoundDeadline >= DateTime.UtcNow)
+                .Min(t => t.RoundDeadline); // null when every deadline has passed
 
             var events = teams
                 .GroupBy(t => new { t.EventId, t.EventName, t.EventStatus })
@@ -79,7 +76,7 @@ namespace SEAL.NET.Services.Implementations
                         JudgingDeadline = currentRound.RoundDeadline,
                         AssignedTeams = g.Count(),
                         JudgedTeams = judged,
-                        NotJudgedTeams = g.Count(t => t.JudgingStatus == JudgingStatuses.NotJudged),
+                        NotJudgedTeams = g.Count(AwaitsScore),
                         NotSubmittedTeams = g.Count(t => t.SubmissionStatus == JudgingStatuses.NotSubmitted),
                         ProgressPercentage = submitted == 0 ? 0 : Math.Round(judged * 100.0 / submitted, 1),
                     };
@@ -127,6 +124,10 @@ namespace SEAL.NET.Services.Implementations
 
             return ServiceResult.Ok(teams);
         }
+
+        /// <summary>A closed round takes no more scores, so it is not work left to do.</summary>
+        private static bool AwaitsScore(JudgeAssignedTeamDto team) =>
+            team.JudgingStatus == JudgingStatuses.NotJudged && !team.IsRoundClosed;
 
         // Cache of event date ranges populated by BuildAssignedTeamsAsync, keyed by
         // EventId — avoids re-querying when projecting per-event progress.
@@ -254,6 +255,7 @@ namespace SEAL.NET.Services.Implementations
                     RoundName = e.Round.RoundName,
                     IsCalibrationRound = e.Round.IsCalibration,
                     RoundDeadline = e.Round.SubmissionDeadline,
+                    IsRoundClosed = e.Round.IsCompleted,
                 };
 
                 if (submissionByKey.TryGetValue((roundId, teamId), out var sub))
@@ -274,7 +276,7 @@ namespace SEAL.NET.Services.Implementations
                         dto.ScoreState = allLocked ? JudgingStatuses.ScoreLocked : JudgingStatuses.ScoreDraft;
                         dto.LastJudgedAt = scores.Max(s => s.CreatedAt);
                         dto.MyScore = Math.Round(
-                            scores.Sum(s => s.MaxScore == 0 ? 0 : (s.ScoreValue / s.MaxScore) * s.Weight), 2);
+                            scores.Sum(s => ScoreRules.WeightedMark(s.ScoreValue, s.MaxScore, s.Weight)), 2);
                     }
                     else
                     {

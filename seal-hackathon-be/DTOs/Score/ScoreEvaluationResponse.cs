@@ -27,6 +27,9 @@ namespace SEAL.NET.DTOs.Score
         public Guid RoundId { get; set; }
         public string RoundName { get; set; } = string.Empty;
 
+        /// <summary>The results are out, so scores can no longer be added or changed.</summary>
+        public bool IsClosed { get; set; }
+
         /// <summary>
         /// Score the team must reach to pass this round, on the same 0..(weight total)
         /// scale as the weighted total shown to the judge. Lets the UI colour that

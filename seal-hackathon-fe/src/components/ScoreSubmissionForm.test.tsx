@@ -16,9 +16,11 @@ const evaluation = {
 
 const SAVE = "POST /judge/scores/evaluation";
 
-async function open({ save = { body: { message: "Saved." } }, isLocked = false }: { save?: Reply; isLocked?: boolean } = {}) {
+type Setup = { save?: Reply; isLocked?: boolean; isClosed?: boolean };
+
+async function open({ save = { body: { message: "Saved." } }, isLocked = false, isClosed = false }: Setup = {}) {
   const api = fakeApi({
-    "GET /judge/scores/evaluation/s1": { body: { ...evaluation, isLocked } },
+    "GET /judge/scores/evaluation/s1": { body: { ...evaluation, isLocked, round: { roundId: "r1", roundName: "Final", isClosed } } },
     [SAVE]: save,
   });
   renderPage(<ScoreSubmissionForm submissionId="s1" backHref="/dashboard/judging" />);
@@ -68,6 +70,23 @@ test("finalizing asks first, then locks the scores", async () => {
 
   await waitFor(() => expect(screen.getByLabelText("Score for Code")).toBeDisabled());
   expect(api.sent(SAVE)[0].body).toMatchObject({ finalize: true });
+});
+
+test("finalizing names every criterion that would be locked at zero", async () => {
+  await open();
+  expect((await finalize()).getByText(/score of 0: Code\./)).toBeInTheDocument();
+});
+
+test("there is no warning when nothing is at zero", async () => {
+  await open();
+  score("Code", 1);
+  expect((await finalize()).queryByText(/score of 0/)).not.toBeInTheDocument();
+});
+
+test("a closed round says so instead of claiming the scores were finalized", async () => {
+  await open({ isLocked: true, isClosed: true });
+  expect(screen.getByText("This round is closed.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Finalize" })).not.toBeInTheDocument();
 });
 
 test("scores stay editable when finalizing fails", async () => {

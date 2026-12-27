@@ -12,11 +12,14 @@ namespace SEAL.NET.Services.Implementations
     {
         private readonly ApplicationDbContext _context;
         private readonly INotificationService _notificationService;
+        private readonly ILogger<RoundService> _logger;
 
-        public RoundService(ApplicationDbContext context, INotificationService notificationService)
+        public RoundService(
+            ApplicationDbContext context, INotificationService notificationService, ILogger<RoundService> logger)
         {
             _context = context;
             _notificationService = notificationService;
+            _logger = logger;
         }
 
         public async Task<ServiceResult> GetRoundsAsync(Guid eventId)
@@ -238,7 +241,64 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.OkMessage("Round deleted successfully.");
         }
 
+        private sealed record Notice(List<Guid> UserIds, string Title, string Message, string Type);
+
         public async Task<ServiceResult> AdvanceRoundAsync(Guid roundId)
+        {
+            var notices = new List<Notice>();
+            // Waits for judges who are saving, and holds back new scores until the round is closed.
+            FormattableString lockRound = $"""SELECT 1 FROM "Rounds" WHERE "RoundId" = {roundId} FOR UPDATE""";
+            var result = await LockedTransaction.RunAsync(_context, _logger, lockRound, () =>
+            {
+                notices.Clear();
+                return TryAdvanceRoundAsync(roundId, notices);
+            });
+
+            if (result.Outcome != ServiceOutcome.Ok)
+                return result;
+
+            // Sent after the commit, so a rolled-back attempt never notifies anyone. The
+            // results are already final, so a notice that fails must not look like a failure.
+            foreach (var notice in notices)
+            {
+                try
+                {
+                    await _notificationService.CreateForUsersAsync(
+                        notice.UserIds, notice.Title, notice.Message, notice.Type);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Round {RoundId} closed, but a notice could not be sent.", roundId);
+                    _context.ChangeTracker.Clear();
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// Teams whose project nobody has finished judging. Closing the round now would
+        /// count them as zero and eliminate them.
+        /// </summary>
+        private static ServiceResult? RefuseIfUnscored(IEnumerable<Team> teams, Guid roundId, bool hasCriteria)
+        {
+            if (!hasCriteria) return null;
+
+            var waiting = teams
+                .Where(t => t.Submissions.Any(s => s.RoundId == roundId && !s.Scores.Any(score => score.IsLocked)))
+                .Select(t => t.TeamName)
+                .Order()
+                .ToList();
+
+            return waiting.Count == 0
+                ? null
+                : ServiceResult.Conflict(
+                    "ScoringIncomplete",
+                    $"No judge has finalized a score yet for: {string.Join(", ", waiting)}.");
+        }
+
+        /// <summary>Applies the results and stages the notices. The caller commits and sends them.</summary>
+        private async Task<ServiceResult> TryAdvanceRoundAsync(Guid roundId, List<Notice> notices)
         {
             var currentRound = await _context.Rounds
                 .FirstOrDefaultAsync(r => r.RoundId == roundId);
@@ -293,7 +353,11 @@ namespace SEAL.NET.Services.Implementations
                 var finalCriteriaWeightSum = await _context.Criteria
                     .Where(c => c.RoundId == roundId)
                     .SumAsync(c => (decimal?)c.Weight) ?? 0m;
-                var finalThreshold = currentRound.PassThreshold ?? (finalCriteriaWeightSum * 0.4m);
+                var finalThreshold = ScoreRules.PassThreshold(currentRound, finalCriteriaWeightSum);
+
+                var finalRefusal = RefuseIfUnscored(finalTeams, roundId, finalCriteriaWeightSum > 0);
+                if (finalRefusal != null)
+                    return finalRefusal;
 
                 var groupedByFinalCategory = finalTeams.GroupBy(t => t.CategoryId);
                 var finalResults = new List<object>();
@@ -301,36 +365,18 @@ namespace SEAL.NET.Services.Implementations
                 foreach (var categoryGroup in groupedByFinalCategory)
                 {
                     var rankedTeams = categoryGroup
-                        .Select(t => {
-                            decimal totalRoundsScore = 0;
-                            foreach (var round in allRounds)
-                            {
-                                var submission = t.Submissions.FirstOrDefault(s => s.RoundId == round.RoundId);
-                                decimal roundScore = 0;
-                                if (submission != null)
-                                {
-                                    var judgeScores = submission.Scores
-                                        .GroupBy(sc => sc.JudgeId)
-                                        .Select(g => g.Sum(sc =>
-                                            sc.Criteria == null || sc.Criteria.MaxScore == 0
-                                                ? 0
-                                                : (sc.ScoreValue / sc.Criteria.MaxScore) * sc.Criteria.Weight))
-                                        .ToList();
-                                    roundScore = judgeScores.Any() ? judgeScores.Average() : 0m;
-                                }
-                                totalRoundsScore += roundScore;
-                            }
-
-                            decimal averageScore = allRounds.Count > 0 ? totalRoundsScore / allRounds.Count : 0m;
-
-                            return new
-                            {
-                                Team = t,
-                                TotalScore = averageScore,
-                                CategoryName = t.Category?.CategoryName ?? string.Empty
-                            };
+                        .Select(t => new
+                        {
+                            Team = t,
+                            TotalScore = ScoreRules.AverageAcrossRounds(t, allRounds),
+                            CategoryName = t.Category?.CategoryName ?? string.Empty,
+                            SubmittedAt = t.Submissions.FirstOrDefault(s => s.RoundId == roundId)?.SubmittedAt
                         })
-                        .OrderByDescending(x => x.TotalScore)
+                        .InRankOrder(x => x.TotalScore, x => x.SubmittedAt, x => x.Team.TeamId)
+                        // The ranking lists only teams that submitted to the final, so a
+                        // team that did not must not take a place above them. The sort is
+                        // stable, so the order above holds within each group.
+                        .OrderBy(x => x.SubmittedAt == null)
                         .ToList();
 
                     for (int i = 0; i < rankedTeams.Count; i++)
@@ -342,7 +388,8 @@ namespace SEAL.NET.Services.Implementations
                         // Ranking alone is not a pass. A team below the threshold is
                         // eliminated and takes neither the prize nor the Champion title,
                         // even when it happens to top a category where everyone failed.
-                        var passedFinal = item.TotalScore >= finalThreshold;
+                        // Neither does a team that skipped the final, whatever its earlier scores.
+                        var passedFinal = item.SubmittedAt != null && item.TotalScore >= finalThreshold;
 
                         var matchedPrize = !passedFinal ? null : eventPrizes.FirstOrDefault(p =>
                             p.Rank == rank &&
@@ -366,7 +413,7 @@ namespace SEAL.NET.Services.Implementations
                             item.Team.Status = TeamStatus.Eliminated;
                             // Mirrors the intermediate-round wording, and asks the same
                             // question it does: was anything submitted for THIS round.
-                            item.Team.EliminationReason = item.Team.Submissions.Any(s => s.RoundId == roundId)
+                            item.Team.EliminationReason = item.SubmittedAt != null
                                 ? $"Eliminated because score was below the pass threshold ({finalThreshold:F1})."
                                 : "Eliminated because no project was submitted.";
                             item.Team.EliminatedAt = DateTime.UtcNow;
@@ -389,17 +436,19 @@ namespace SEAL.NET.Services.Implementations
                         var memberIds = item.Team.Members.Select(m => m.UserId).ToList();
                         if (memberIds.Any())
                         {
-                          var notificationMessage = !passedFinal
+                          var notificationMessage = item.SubmittedAt == null
+                            ? $"Your team {item.Team.TeamName} did not submit a project for the final round of the {item.CategoryName} track."
+                            : !passedFinal
                             ? $"Your team {item.Team.TeamName} did not pass the final round of the {item.CategoryName} track. A score of {finalThreshold:F1} was required."
                             : matchedPrize != null
                             ? $"Congratulations! Your team {item.Team.TeamName} finished in the Top {rank} of the {item.CategoryName} track. You have won the prize: {matchedPrize.Title} worth {matchedPrize.Amount}."
                             : $"Your team {item.Team.TeamName} has completed the competition in the Top {rank} of the {item.CategoryName} track.";
                             
-                            await _notificationService.CreateForUsersAsync(
+                            notices.Add(new Notice(
                                 memberIds,
                                 "Final Competition Results",
                                 notificationMessage,
-                                "competition_results");
+                                "competition_results"));
                         }
                     }
                 }
@@ -442,7 +491,11 @@ namespace SEAL.NET.Services.Implementations
             var criteriaWeightSum = await _context.Criteria
                 .Where(c => c.RoundId == roundId)
                 .SumAsync(c => (decimal?)c.Weight) ?? 0m;
-            var effectiveThreshold = currentRound.PassThreshold ?? (criteriaWeightSum * 0.4m);
+            var effectiveThreshold = ScoreRules.PassThreshold(currentRound, criteriaWeightSum);
+
+            var refusal = RefuseIfUnscored(teams, roundId, criteriaWeightSum > 0);
+            if (refusal != null)
+                return refusal;
 
             var groupedByCategory = teams
                 .GroupBy(t => t.CategoryId);
@@ -453,30 +506,14 @@ namespace SEAL.NET.Services.Implementations
             foreach (var categoryGroup in groupedByCategory)
             {
                 var rankedTeams = categoryGroup
-                    .Select(t => {
-                        var submission = t.Submissions.FirstOrDefault();
-                        decimal averageScore = 0;
-                        if (submission != null)
-                        {
-                            var judgeScores = submission.Scores
-                                .GroupBy(sc => sc.JudgeId)
-                                .Select(g => g.Sum(sc =>
-                                    sc.Criteria == null || sc.Criteria.MaxScore == 0
-                                        ? 0
-                                        : (sc.ScoreValue / sc.Criteria.MaxScore) * sc.Criteria.Weight))
-                                .ToList();
-                            
-                            averageScore = judgeScores.Any() ? judgeScores.Average() : 0m;
-                        }
-
-                        return new
-                        {
-                            Team = t,
-                            TotalScore = averageScore,
-                            Submitted = submission != null
-                        };
+                    .Select(t => new
+                    {
+                        Team = t,
+                        TotalScore = ScoreRules.SubmissionScore(t.Submissions.FirstOrDefault()),
+                        t.Submissions.FirstOrDefault()?.SubmittedAt,
+                        Submitted = t.Submissions.Count > 0
                     })
-                    .OrderByDescending(x => x.TotalScore)
+                    .InRankOrder(x => x.TotalScore, x => x.SubmittedAt, x => x.Team.TeamId)
                     .ToList();
 
                 var submittedTeams = rankedTeams.Where(x => x.Submitted).ToList();
@@ -509,11 +546,11 @@ namespace SEAL.NET.Services.Implementations
                     var memberIds = item.Team.Members.Select(m => m.UserId).ToList();
                     if (memberIds.Any())
                     {
-                        await _notificationService.CreateForUsersAsync(
+                        notices.Add(new Notice(
                             memberIds,
                             "Advanced to next round",
                             $"Congratulations! Team {item.Team.TeamName} has advanced to {nextRound.RoundName} with a total score of {item.TotalScore:F1}.",
-                            "round_advance");
+                            "round_advance"));
                     }
                 }
 
@@ -551,11 +588,11 @@ namespace SEAL.NET.Services.Implementations
                                 ? $"score was {item.TotalScore:F1} (minimum required: {effectiveThreshold:F1})"
                                 : $"team did not place in the top {currentRound.MaxTeamsAdvancing} based on scores (your score: {item.TotalScore:F1})");
 
-                        await _notificationService.CreateForUsersAsync(
+                        notices.Add(new Notice(
                             memberIds,
                             "Team eliminated",
                             $"Team {item.Team.TeamName} was eliminated after {currentRound.RoundName} because {reasonMsg}.",
-                            "round_eliminate");
+                            "round_eliminate"));
                     }
                 }
             }

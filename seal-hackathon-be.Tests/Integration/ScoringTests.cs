@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using SEAL.NET.Data;
 using SEAL.NET.DTOs.Score;
 using SEAL.NET.Models.Entities;
@@ -26,7 +27,7 @@ public class ScoringTests(PostgresFixture postgres)
         return new Scene(competition, round, team, submission, criteria);
     }
 
-    private ScoreService Service(ApplicationDbContext db) => new(db, _notifications, _audit);
+    private ScoreService Service(ApplicationDbContext db) => new(db, _notifications, _audit, NullLogger<ScoreService>.Instance);
 
     private Task<ServiceResult> SubmitAsync(ApplicationDbContext db, Scene scene, ApplicationUser judge, decimal value) =>
         Service(db).SubmitScoreAsync(judge.Id, new CreateScoreRequest
@@ -72,6 +73,153 @@ public class ScoringTests(PostgresFixture postgres)
         Assert.Equal(7m, stored.ScoreValue);
         Assert.True(stored.IsLocked);
         Assert.Equal(["save_score_draft", "finalize_score"], _audit.Actions);
+    }
+
+    [Fact]
+    public async Task Finalizing_needs_a_score_for_every_criterion()
+    {
+        await using var db = postgres.CreateContext();
+        var scene = Arrange(db);
+        var judge = scene.Competition.AddJudge(scene.Round);
+        var second = scene.Competition.AddCriteria(scene.Round, weight: 50, maxScore: 10);
+        await scene.Competition.SaveAsync();
+
+        Assert.Equal(ServiceOutcome.BadRequest, (await SaveAsync(db, scene, judge, 7, finalize: true)).Outcome);
+        Assert.Empty(await StoredScoresAsync(scene));
+
+        // One criterion from an earlier draft, the other sent now: complete, so both lock.
+        await Service(db).SubmitScoreAsync(judge.Id, new CreateScoreRequest
+        {
+            SubmissionId = scene.Submission.SubmissionId, CriteriaId = second.CriteriaId, ScoreValue = 4
+        });
+        Assert.Equal(ServiceOutcome.Ok, (await SaveAsync(db, scene, judge, 7, finalize: true)).Outcome);
+        Assert.All(await StoredScoresAsync(scene), s => Assert.True(s.IsLocked));
+    }
+
+    [Fact]
+    public async Task Scores_cannot_change_once_the_round_is_closed()
+    {
+        await using var db = postgres.CreateContext();
+        var scene = Arrange(db);
+        var judge = scene.Competition.AddJudge(scene.Round);
+        scene.Round.IsCompleted = true;
+        await scene.Competition.SaveAsync();
+
+        Assert.Equal(ServiceOutcome.BadRequest, (await SubmitAsync(db, scene, judge, 5)).Outcome);
+        Assert.Equal(ServiceOutcome.BadRequest, (await SaveAsync(db, scene, judge, 5, finalize: true)).Outcome);
+        Assert.Empty(await StoredScoresAsync(scene));
+    }
+
+    [Fact]
+    public async Task An_admin_sees_the_average_the_ranking_uses()
+    {
+        await using var db = postgres.CreateContext();
+        var scene = Arrange(db);
+        scene.Competition.AddScore(scene.Submission, scene.Competition.AddJudge(scene.Round), scene.Criteria, 6);
+        var drafting = scene.Competition.AddJudge(scene.Round);
+        scene.Competition.AddScore(scene.Submission, drafting, scene.Criteria, 10, isLocked: false);
+        await scene.Competition.SaveAsync();
+
+        async Task<decimal?> SeenByAsync(Guid userId, bool isAdmin) =>
+            ((ScoreEvaluationResponse)(await Service(db).GetEvaluationAsync(
+                userId, scene.Submission.SubmissionId, isAdmin)).Body!).Criteria.Single().ScoreValue;
+
+        Assert.Equal(6m, await SeenByAsync(Guid.NewGuid(), isAdmin: true));
+        Assert.Equal(10m, await SeenByAsync(drafting.Id, isAdmin: false)); // their own draft
+    }
+
+    private enum Rival { Draft, SingleScore, Finalize }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task A_finalized_score_survives_another_save_at_the_same_moment(int rivalKind)
+    {
+        await using var arrange = postgres.CreateContext();
+        var scene = Arrange(arrange);
+        var judge = scene.Competition.AddJudge(scene.Round);
+        scene.Competition.AddScore(scene.Submission, judge, scene.Criteria, 1, isLocked: false);
+        await scene.Competition.SaveAsync();
+        var barrier = new SaveBarrier(participants: 2, patience: TimeSpan.FromMilliseconds(500));
+
+        async Task<ServiceOutcome> Run(Func<ApplicationDbContext, Task<ServiceResult>> act)
+        {
+            await using var db = postgres.CreateContext(barrier);
+            return (await act(db)).Outcome;
+        }
+
+        var outcomes = await Task.WhenAll(
+            Run(db => SaveAsync(db, scene, judge, 7, finalize: true)),
+            Run(db => (Rival)rivalKind switch
+            {
+                Rival.Draft => SaveAsync(db, scene, judge, 2, finalize: false),
+                Rival.SingleScore => SubmitAsync(db, scene, judge, 2),
+                _ => SaveAsync(db, scene, judge, 2, finalize: true)
+            }));
+
+        var stored = Assert.Single(await StoredScoresAsync(scene));
+        Assert.True(stored.IsLocked);
+        if ((Rival)rivalKind == Rival.Finalize)
+        {
+            Assert.Equal([ServiceOutcome.Ok, ServiceOutcome.BadRequest], outcomes.Order());
+            Assert.Equal(2, _notifications.Recipients.Count); // one announcement to two members
+        }
+        else
+        {
+            // The rival may win the race and be replaced, but it can never change a locked score.
+            Assert.Equal(ServiceOutcome.Ok, outcomes[0]);
+            Assert.Equal(7m, stored.ScoreValue);
+        }
+    }
+
+    [Fact]
+    public async Task Two_first_drafts_at_the_same_moment_keep_one_score()
+    {
+        await using var arrange = postgres.CreateContext();
+        var scene = Arrange(arrange);
+        var judge = scene.Competition.AddJudge(scene.Round);
+        await scene.Competition.SaveAsync();
+        var barrier = new SaveBarrier(participants: 2, patience: TimeSpan.FromMilliseconds(500));
+
+        async Task<ServiceOutcome> Draft(decimal value)
+        {
+            await using var db = postgres.CreateContext(barrier);
+            return (await SaveAsync(db, scene, judge, value, finalize: false)).Outcome;
+        }
+
+        var outcomes = await Task.WhenAll(Draft(4), Draft(6));
+
+        Assert.All(outcomes, o => Assert.Equal(ServiceOutcome.Ok, o));
+        Assert.Single(await StoredScoresAsync(scene));
+    }
+
+    [Fact]
+    public async Task Many_judges_saving_at_the_same_moment_all_succeed()
+    {
+        await using var arrange = postgres.CreateContext();
+        var competition = new Competition(arrange);
+        var round = competition.AddRound();
+        var criteria = competition.AddCriteria(round, weight: 100, maxScore: 10);
+        var work = Enumerable.Range(0, 30).Select(_ =>
+        {
+            var team = competition.AddTeam();
+            return new { Judge = competition.AddJudge(round), Submission = competition.AddSubmission(team, round) };
+        }).ToList();
+        await competition.SaveAsync();
+
+        var outcomes = await Task.WhenAll(work.Select(async w =>
+        {
+            await using var db = postgres.CreateContext();
+            return (await new ScoreService(db, new FakeNotificationService(), new FakeAuditLogService(), NullLogger<ScoreService>.Instance)
+                .SaveEvaluationAsync(w.Judge.Id, new SaveEvaluationRequest
+                {
+                    SubmissionId = w.Submission.SubmissionId, Finalize = true,
+                    Scores = [new SaveCriterionScoreDto { CriteriaId = criteria.CriteriaId, ScoreValue = 7 }]
+                }, isAdmin: false)).Outcome;
+        }));
+
+        Assert.All(outcomes, o => Assert.Equal(ServiceOutcome.Ok, o));
     }
 
     [Fact]
