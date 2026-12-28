@@ -40,7 +40,7 @@ type RankingDto = {
   // PassThreshold (or 40% of the criteria weight total). Optional so older
   // cached responses still render.
   passThreshold?: number;
-  submittedAt: string;
+  submittedAt: string | null;
 };
 
 type EventReportRow = {
@@ -58,7 +58,7 @@ type EventReportRow = {
   submittedRoundNames?: string;
   totalRounds: number;
   averageScore: number;
-  lastSubmittedAt: string;
+  lastSubmittedAt: string | null;
 };
 
 const RANK_ICON: Record<number, React.ReactNode> = {
@@ -323,7 +323,7 @@ export default function RankingsView({ embedded = false }: { embedded?: boolean 
                         {r.totalScore.toFixed(2)}
                       </span>
                     </td>
-                    <td>{new Date(r.submittedAt).toLocaleString()}</td>
+                    <td>{r.submittedAt ? new Date(r.submittedAt).toLocaleString() : "Not submitted"}</td>
                     <td>
                       {r.eliminationReason ? (
                         <span className="badge badge-danger" title={r.eliminationReason}>{r.eliminationReason}</span>

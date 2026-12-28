@@ -144,7 +144,7 @@ export default function CreateEventRoundsSection({ rounds, setRounds, addRound, 
             {/* Inline Criteria Builder for this Round */}
             <div style={{ marginTop: "1rem", borderTop: "1px dashed var(--color-border)", paddingTop: "1rem" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
-                <label className="form-label" style={{ margin: 0 }}>Scoring Criteria *</label>
+                <label className="form-label" style={{ margin: 0 }}>Scoring Criteria {r.isCalibration ? "(Optional)" : "*"}</label>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"

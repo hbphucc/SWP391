@@ -1,7 +1,9 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using SEAL.NET.Data;
 using SEAL.NET.Models.Entities;
 using SEAL.NET.Models.Enums;
+using SEAL.NET.Services.Common;
 using SEAL.NET.Services.Interfaces;
 
 namespace SEAL.NET.Services.Implementations
@@ -26,32 +28,6 @@ namespace SEAL.NET.Services.Implementations
             _context = context;
         }
 
-        private decimal CalculateSubmissionScore(Submission submission)
-        {
-            var judgeScores = submission.Scores
-                .GroupBy(sc => sc.JudgeId)
-                .Select(g => g.Sum(sc =>
-                    sc.Criteria == null || sc.Criteria.MaxScore == 0
-                        ? 0
-                        : (sc.ScoreValue / sc.Criteria.MaxScore) * sc.Criteria.Weight))
-                .ToList();
-            return judgeScores.Any() ? judgeScores.Average() : 0m;
-        }
-
-        private decimal CalculateTeamAverageAcrossRounds(Team team, IReadOnlyCollection<Round> rounds)
-        {
-            if (rounds.Count == 0) return 0m;
-
-            decimal totalRoundsScore = 0;
-            foreach (var round in rounds)
-            {
-                var roundSub = team.Submissions.FirstOrDefault(s => s.RoundId == round.RoundId);
-                totalRoundsScore += roundSub == null ? 0m : CalculateSubmissionScore(roundSub);
-            }
-
-            return totalRoundsScore / rounds.Count;
-        }
-
         /// <summary>
         /// The score a team must reach to pass this round — the same rule
         /// RoundService.AdvanceRoundAsync applies when it advances or eliminates.
@@ -64,7 +40,7 @@ namespace SEAL.NET.Services.Implementations
                 .Where(c => c.RoundId == round.RoundId)
                 .SumAsync(c => (decimal?)c.Weight) ?? 0m;
 
-            return round.PassThreshold ?? (weightSum * 0.4m);
+            return ScoreRules.PassThreshold(round, weightSum);
         }
 
         public async Task<object> GetRoundRankingAsync(Guid roundId)
@@ -104,19 +80,7 @@ namespace SEAL.NET.Services.Implementations
                     var team = sub.Team;
                     if (team == null) continue;
 
-                    decimal totalRoundsScore = 0;
-                    foreach (var round in allRounds)
-                    {
-                        var roundSub = team.Submissions.FirstOrDefault(s => s.RoundId == round.RoundId);
-                        decimal roundScore = 0;
-                        if (roundSub != null)
-                        {
-                            roundScore = CalculateSubmissionScore(roundSub);
-                        }
-                        totalRoundsScore += roundScore;
-                    }
-
-                    decimal averageScore = allRounds.Count > 0 ? totalRoundsScore / allRounds.Count : 0m;
+                    var averageScore = ScoreRules.AverageAcrossRounds(team, allRounds);
 
                     teamResults.Add(new
                     {
@@ -136,8 +100,7 @@ namespace SEAL.NET.Services.Implementations
                 }
 
                 var sortedResults = teamResults
-                    .OrderByDescending(x => x.totalScore)
-                    .ThenBy(x => x.submittedAt)
+                    .InRankOrder(x => x.totalScore, x => x.submittedAt, x => x.teamId)
                     .ToList();
 
                 return sortedResults.Select((r, index) => new
@@ -185,11 +148,10 @@ namespace SEAL.NET.Services.Implementations
                     finalPrize = s.Team.FinalPrize,
                     eliminationReason = s.Team.EliminationReason,
                     eliminatedAt = s.Team.EliminatedAt,
-                    totalScore = CalculateSubmissionScore(s),
+                    totalScore = ScoreRules.SubmissionScore(s),
                     submittedAt = s.SubmittedAt
                 })
-                .OrderByDescending(x => x.totalScore)
-                .ThenBy(x => x.submittedAt)
+                .InRankOrder(x => x.totalScore, x => x.submittedAt, x => x.teamId)
                 .ToList();
 
                 return teamResults.Select((r, index) => new
@@ -248,19 +210,7 @@ namespace SEAL.NET.Services.Implementations
                     var team = sub.Team;
                     if (team == null) continue;
 
-                    decimal totalRoundsScore = 0;
-                    foreach (var round in allRounds)
-                    {
-                        var roundSub = team.Submissions.FirstOrDefault(s => s.RoundId == round.RoundId);
-                        decimal roundScore = 0;
-                        if (roundSub != null)
-                        {
-                            roundScore = CalculateSubmissionScore(roundSub);
-                        }
-                        totalRoundsScore += roundScore;
-                    }
-
-                    decimal averageScore = allRounds.Count > 0 ? totalRoundsScore / allRounds.Count : 0m;
+                    var averageScore = ScoreRules.AverageAcrossRounds(team, allRounds);
 
                     teamResults.Add(new
                     {
@@ -279,8 +229,7 @@ namespace SEAL.NET.Services.Implementations
                 }
 
                 var sortedResults = teamResults
-                    .OrderByDescending(x => x.totalScore)
-                    .ThenBy(x => x.submittedAt)
+                    .InRankOrder(x => x.totalScore, x => x.submittedAt, x => x.teamId)
                     .ToList();
 
                 return sortedResults.Select((r, index) => new
@@ -325,11 +274,10 @@ namespace SEAL.NET.Services.Implementations
                     finalPrize = s.Team.FinalPrize,
                     eliminationReason = s.Team.EliminationReason,
                     eliminatedAt = s.Team.EliminatedAt,
-                    totalScore = CalculateSubmissionScore(s),
+                    totalScore = ScoreRules.SubmissionScore(s),
                     submittedAt = s.SubmittedAt
                 })
-                .OrderByDescending(x => x.totalScore)
-                .ThenBy(x => x.submittedAt)
+                .InRankOrder(x => x.totalScore, x => x.submittedAt, x => x.teamId)
                 .ToList();
 
                 return teamResults.Select((r, index) => new
@@ -351,13 +299,17 @@ namespace SEAL.NET.Services.Implementations
             }
         }
 
-        public async Task<object> GetEventOverallRankingAsync(Guid eventId)
+        public Task<object> GetEventOverallRankingAsync(Guid eventId) =>
+            OverallRankingAsync(eventId, t => t.Category.EventId == eventId);
+
+        public Task<object> GetCategoryEventOverallRankingAsync(Guid categoryId, Guid eventId) =>
+            OverallRankingAsync(eventId, t => t.CategoryId == categoryId);
+
+        private async Task<object> OverallRankingAsync(Guid eventId, Expression<Func<Team, bool>> scope)
         {
-            var eventItem = await _context.Events.FindAsync(eventId);
             var allRounds = await _context.Rounds
                 .Where(r => r.EventId == eventId && !r.IsCalibration)
                 .ToListAsync();
-            var isCompleted = (eventItem != null && eventItem.Status == EventStatus.Completed) || (allRounds.Count > 0 && allRounds.All(r => r.IsCompleted));
 
             var teams = await _context.Teams
                 .Include(t => t.Category)
@@ -365,34 +317,15 @@ namespace SEAL.NET.Services.Implementations
                 .Include(t => t.Submissions)
                     .ThenInclude(s => s.Scores)
                         .ThenInclude(sc => sc.Criteria)
-                .Where(t =>
-                    t.Category.EventId == eventId &&
-                    RankableTeamStatuses.Contains(t.Status))
+                .Where(scope)
+                .Where(t => RankableTeamStatuses.Contains(t.Status))
                 .ToListAsync();
 
             var teamResults = new List<dynamic>();
 
             foreach (var team in teams)
             {
-                decimal totalRoundsScore = 0;
-                DateTime? lastSubmittedAt = null;
-
-                foreach (var round in allRounds)
-                {
-                    var roundSub = team.Submissions.FirstOrDefault(s => s.RoundId == round.RoundId);
-                    decimal roundScore = 0;
-                    if (roundSub != null)
-                    {
-                        roundScore = CalculateSubmissionScore(roundSub);
-                        if (lastSubmittedAt == null || roundSub.SubmittedAt > lastSubmittedAt)
-                        {
-                            lastSubmittedAt = roundSub.SubmittedAt;
-                        }
-                    }
-                    totalRoundsScore += roundScore;
-                }
-
-                decimal averageScore = allRounds.Count > 0 ? totalRoundsScore / allRounds.Count : 0m;
+                var averageScore = ScoreRules.AverageAcrossRounds(team, allRounds);
 
                 teamResults.Add(new
                 {
@@ -409,13 +342,12 @@ namespace SEAL.NET.Services.Implementations
                     submittedRounds = team.Submissions.Select(s => s.RoundId).Distinct().Count(),
                     totalRounds = allRounds.Count,
                     totalScore = averageScore,
-                    submittedAt = lastSubmittedAt ?? team.CreatedAt
+                    submittedAt = LastSubmittedAt(team, allRounds)
                 });
             }
 
             var sortedResults = teamResults
-                .OrderByDescending(x => x.totalScore)
-                .ThenBy(x => x.submittedAt)
+                .InRankOrder(x => x.totalScore, x => x.submittedAt, x => x.teamId)
                 .ToList();
 
             return sortedResults.Select((r, index) => new
@@ -438,92 +370,14 @@ namespace SEAL.NET.Services.Implementations
             });
         }
 
-        public async Task<object> GetCategoryEventOverallRankingAsync(Guid categoryId, Guid eventId)
-        {
-            var eventItem = await _context.Events.FindAsync(eventId);
-            var allRounds = await _context.Rounds
-                .Where(r => r.EventId == eventId && !r.IsCalibration)
-                .ToListAsync();
-            var isCompleted = (eventItem != null && eventItem.Status == EventStatus.Completed) || (allRounds.Count > 0 && allRounds.All(r => r.IsCompleted));
-
-            var teams = await _context.Teams
-                .Include(t => t.Category)
-                .Include(t => t.CurrentRound)
-                .Include(t => t.Submissions)
-                    .ThenInclude(s => s.Scores)
-                        .ThenInclude(sc => sc.Criteria)
-                .Where(t =>
-                    t.CategoryId == categoryId &&
-                    RankableTeamStatuses.Contains(t.Status))
-                .ToListAsync();
-
-            var teamResults = new List<dynamic>();
-
-            foreach (var team in teams)
-            {
-                decimal totalRoundsScore = 0;
-                DateTime? lastSubmittedAt = null;
-
-                foreach (var round in allRounds)
-                {
-                    var roundSub = team.Submissions.FirstOrDefault(s => s.RoundId == round.RoundId);
-                    decimal roundScore = 0;
-                    if (roundSub != null)
-                    {
-                        roundScore = CalculateSubmissionScore(roundSub);
-                        if (lastSubmittedAt == null || roundSub.SubmittedAt > lastSubmittedAt)
-                        {
-                            lastSubmittedAt = roundSub.SubmittedAt;
-                        }
-                    }
-                    totalRoundsScore += roundScore;
-                }
-
-                decimal averageScore = allRounds.Count > 0 ? totalRoundsScore / allRounds.Count : 0m;
-
-                teamResults.Add(new
-                {
-                    SubmissionId = team.TeamId,
-                    teamId = team.TeamId,
-                    teamName = team.TeamName,
-                    categoryName = team.Category?.CategoryName ?? string.Empty,
-                    status = team.Status.ToString(),
-                    currentRoundName = team.CurrentRound?.RoundName,
-                    finalRank = team.FinalRank,
-                    finalPrize = team.FinalPrize,
-                    eliminationReason = team.EliminationReason,
-                    eliminatedAt = team.EliminatedAt,
-                    submittedRounds = team.Submissions.Select(s => s.RoundId).Distinct().Count(),
-                    totalRounds = allRounds.Count,
-                    totalScore = averageScore,
-                    submittedAt = lastSubmittedAt ?? team.CreatedAt
-                });
-            }
-
-            var sortedResults = teamResults
-                .OrderByDescending(x => x.totalScore)
-                .ThenBy(x => x.submittedAt)
-                .ToList();
-
-            return sortedResults.Select((r, index) => new
-            {
-                rank = index + 1,
-                r.SubmissionId,
-                r.teamId,
-                r.teamName,
-                r.categoryName,
-                r.status,
-                r.currentRoundName,
-                r.finalRank,
-                r.finalPrize,
-                r.eliminationReason,
-                r.eliminatedAt,
-                r.submittedRounds,
-                r.totalRounds,
-                r.totalScore,
-                r.submittedAt
-            });
-        }
+        /// <summary>
+        /// Null for a team that never submitted, which the order puts last. Practice rounds do
+        /// not count here, as they do not count in the score.
+        /// </summary>
+        private static DateTime? LastSubmittedAt(Team team, List<Round> scoredRounds) =>
+            team.Submissions
+                .Where(s => scoredRounds.Any(round => round.RoundId == s.RoundId))
+                .Max(s => (DateTime?)s.SubmittedAt);
 
         public async Task<object> GetEventReportAsync(Guid eventId)
         {
@@ -548,10 +402,6 @@ namespace SEAL.NET.Services.Implementations
             var rows = teams
                 .Select(team =>
                 {
-                    var lastSubmission = team.Submissions
-                        .OrderByDescending(s => s.SubmittedAt)
-                        .FirstOrDefault();
-
                     return new
                     {
                         teamId = team.TeamId,
@@ -570,12 +420,11 @@ namespace SEAL.NET.Services.Implementations
                             .Where(name => !string.IsNullOrWhiteSpace(name))
                             .Distinct()),
                         totalRounds = allRounds.Count,
-                        averageScore = CalculateTeamAverageAcrossRounds(team, allRounds),
-                        lastSubmittedAt = lastSubmission?.SubmittedAt ?? team.CreatedAt
+                        averageScore = ScoreRules.AverageAcrossRounds(team, allRounds),
+                        lastSubmittedAt = LastSubmittedAt(team, allRounds)
                     };
                 })
-                .OrderByDescending(row => row.averageScore)
-                .ThenBy(row => row.lastSubmittedAt)
+                .InRankOrder(row => row.averageScore, row => row.lastSubmittedAt, row => row.teamId)
                 .ToList();
 
             return rows.Select((row, index) => new

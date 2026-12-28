@@ -27,21 +27,40 @@ erDiagram
 ## Scoring and advancement
 
 - A judge's score for a submission is the sum of `mark / maximum × weight` over the round's criteria.
-- A submission's score is the average over its judges.
+- A submission's score is the average over the judges who finalized. Drafts never count.
 - A team's final score is the average over all rounds. A round with no submission counts as zero.
-- Practice (calibration) rounds are left out.
+- Practice (calibration) rounds are left out. Closing one moves every team to the next scored round, whether or not it submitted, and eliminates nobody.
+- Equal scores are ordered by submission time, earlier first. A team that never submitted comes last.
 - To advance, a team must reach the round's pass threshold, or 40% of the total weight when none is set. If the round limits how many advance, only the best ones do.
-- In the last round, ranks and prizes are given per track. A team below the threshold wins nothing, even if it is first.
+- In the last round, ranks and prizes are given per track. A team that is below the threshold, or did not submit to the last round, wins nothing.
 
-A judge cannot score a team they mentor. Scores are locked once finalised.
+`ScoreRules` is the only place that turns marks into scores and scores into an order. The ranking page, advancement, prizes and the scores shown to teams all use it, so they cannot disagree.
+
+A judge finalizes once every criterion has a mark, which locks all of them. A judge cannot score a team they mentor. A round closes only when every submitted project has a finalized score from at least one judge. After that it takes no more scores or submissions.
+
+A round without criteria that give points cannot be closed, because every team would pass with zero. An event cannot be published or started until all its rounds have such criteria. Practice rounds decide nothing, so they are exempt, but an event needs at least one scored round.
+
+Criteria are locked once an event starts. A round that gives no points can still be filled from the templates while it is open. That stops once a judge has finalized a score there, because that judge could not score the new criteria. For the same reason, a judge cannot finalize while the round gives no points.
+
+A closed round is never closed again. A team whose round has closed can no longer be approved.
 
 ## Simultaneous requests
 
 Rules such as "at most five members" and "one team per event" need a read followed by a write. Two requests arriving together can both pass the check. These operations run in a serializable transaction, so PostgreSQL rejects one of them. It is retried, and then sees the other's result. If retries run out, the client gets a 409 with the code `ConcurrentUpdate`.
 
+Judging locks rows instead. Under serializable transactions, judges scoring different teams clashed too, because PostgreSQL tracks what was read in whole pages of a small table. A score being saved holds its submission and shares the round. A project being submitted holds its team and shares the round. Closing a round holds the round. So:
+
+- One judge's draft and final score are saved one after the other, and a late draft is refused.
+- Judges scoring different teams do not wait for each other.
+- Closing a round waits for scores and submissions being saved, and those that arrive later are refused.
+- Sending a first submission twice at once keeps one.
+- Approving a team shares its round, and adding criteria from templates holds it, so neither can happen halfway through a closing.
+
+Audit entries for scores and submissions are saved in the same transaction as the data. Notifications about scores, submissions and round results are sent only after the commit, so a retry never sends them twice. If sending fails, it is logged and the request still succeeds, because the data is already saved.
+
 Unique indexes back this up, for example one score per judge, submission and criterion.
 
-The tests hold two requests at the moment of saving, so the race happens every time instead of by luck.
+The tests make the race happen every time instead of by luck. For judging, the first request is stopped as it saves, and continues once PostgreSQL reports that the second is waiting for it.
 
 ## Security
 
@@ -70,6 +89,9 @@ Lists that keep growing (users, audit log, notifications) are paged and filtered
 
 ## Known limits
 
+- A round can close when one judge has finalized, even if others have not. Waiting for all of them would let one absent judge block the event.
+- A team can still edit its links until the deadline, even after a judge has finalized. Judges are expected to score after the deadline.
+- Notifications are sent after the results are saved. If sending fails or the server stops in between, the results stand but some people are not told.
 - Chat and team pages ask the server for updates every few seconds. There are no WebSockets.
 - Uploaded files are stored in the database. That is simple to back up, but would not suit large files.
 - The request limit is counted in memory, so it applies per server. Running several servers would need a shared counter.

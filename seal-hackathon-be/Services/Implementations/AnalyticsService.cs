@@ -25,6 +25,9 @@ namespace SEAL.NET.Services.Implementations
                 .Include(s => s.Submission!).ThenInclude(sub => sub.Round).ThenInclude(round => round.Event)
                 .AsQueryable();
 
+            // A draft is not a judgement yet, so it says nothing about agreement.
+            query = query.Where(s => s.IsLocked);
+
             if (eventId.HasValue)
                 query = query.Where(s => s.Submission!.Round.EventId == eventId.Value);
 
@@ -184,7 +187,7 @@ namespace SEAL.NET.Services.Implementations
             var rows = await _context.Scores.AsNoTracking()
                 .Include(s => s.Criteria)
                 .Include(s => s.Judge)
-                .Where(s => s.Submission!.RoundId == roundId)
+                .Where(s => s.Submission!.RoundId == roundId && s.IsLocked)
                 .Select(s => new
                 {
                     s.CriteriaId,

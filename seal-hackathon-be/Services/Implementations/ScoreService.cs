@@ -12,18 +12,48 @@ namespace SEAL.NET.Services.Implementations
         private readonly ApplicationDbContext _context;
         private readonly INotificationService _notificationService;
         private readonly IAuditLogService _auditLogService;
+        private readonly ILogger<ScoreService> _logger;
 
         public ScoreService(
             ApplicationDbContext context,
             INotificationService notificationService,
-            IAuditLogService auditLogService)
+            IAuditLogService auditLogService,
+            ILogger<ScoreService> logger)
         {
             _context = context;
             _notificationService = notificationService;
             _auditLogService = auditLogService;
+            _logger = logger;
         }
 
+        private sealed record AuditEntry(string Action, string EntityType, string EntityId, string Description);
+
+        /// <summary>
+        /// Holds the submission, so a judge with the form open twice saves one after the
+        /// other and a late draft cannot overwrite a mark that was just locked. Shares the
+        /// round, so judges do not block each other there but closing it waits for them.
+        /// </summary>
+        private static FormattableString LockForScoring(Guid submissionId) =>
+            $"""
+            SELECT 1 FROM "Submissions" s JOIN "Rounds" r ON r."RoundId" = s."RoundId"
+            WHERE s."SubmissionId" = {submissionId}
+            FOR NO KEY UPDATE OF s FOR SHARE OF r
+            """;
+
         public async Task<ServiceResult> SubmitScoreAsync(Guid judgeId, CreateScoreRequest request)
+        {
+            return await LockedTransaction.RunAsync(_context, _logger, LockForScoring(request.SubmissionId), async () =>
+            {
+                var (outcome, audit) = await TrySubmitScoreAsync(judgeId, request);
+                // In the same transaction, so a score never exists without its audit entry.
+                if (outcome.Outcome == ServiceOutcome.Ok)
+                    await _auditLogService.LogAsync(judgeId, audit!.Action, audit.EntityType, audit.EntityId, audit.Description);
+                return outcome;
+            });
+        }
+
+        private async Task<(ServiceResult Result, AuditEntry? Audit)> TrySubmitScoreAsync(
+            Guid judgeId, CreateScoreRequest request)
         {
             var submission = await _context.Submissions
                 .Include(s => s.Team)
@@ -31,7 +61,10 @@ namespace SEAL.NET.Services.Implementations
                 .FirstOrDefaultAsync(s => s.SubmissionId == request.SubmissionId);
 
             if (submission == null)
-                return ServiceResult.NotFound("Submission not found.");
+                return (ServiceResult.NotFound("Submission not found."), null);
+
+            if (submission.Round!.IsCompleted)
+                return (ServiceResult.BadRequest("This round is closed, so its scores can no longer change."), null);
 
             var criteria = await _context.Criteria
                 .FirstOrDefaultAsync(c =>
@@ -39,10 +72,10 @@ namespace SEAL.NET.Services.Implementations
                     c.RoundId == submission.RoundId);
 
             if (criteria == null)
-                return ServiceResult.BadRequest("Criteria does not belong to this submission round.");
+                return (ServiceResult.BadRequest("Criteria does not belong to this submission round."), null);
 
             if (request.ScoreValue < 0 || request.ScoreValue > criteria.MaxScore)
-                return ServiceResult.BadRequest($"Score must be between 0 and {criteria.MaxScore}.");
+                return (ServiceResult.BadRequest($"Score must be between 0 and {criteria.MaxScore}."), null);
 
             var isAssigned = await _context.JudgeAssignments.AnyAsync(a =>
                 a.JudgeId == judgeId &&
@@ -51,12 +84,12 @@ namespace SEAL.NET.Services.Implementations
                 (a.TeamId == null || a.TeamId == submission.TeamId));
 
             if (!isAssigned)
-                return ServiceResult.Forbidden();
+                return (ServiceResult.Forbidden(), null);
 
             // A category-wide assignment can legitimately cover a team this judge
             // mentors, so being assigned is not enough on its own.
             if (await ConflictOfInterest.MentorsTeamAsync(_context, judgeId, submission.TeamId))
-                return ServiceResult.BadRequest("You mentor this team, so you cannot also score it.");
+                return (ServiceResult.BadRequest("You mentor this team, so you cannot also score it."), null);
 
             var existingScoresForJudge = await _context.Scores
                 .Where(s =>
@@ -65,7 +98,7 @@ namespace SEAL.NET.Services.Implementations
                 .ToListAsync();
 
             if (existingScoresForJudge.Any(s => s.IsLocked))
-                return ServiceResult.BadRequest("Scores have already been finalized and cannot be edited.");
+                return (ServiceResult.BadRequest("Scores have already been finalized and cannot be edited."), null);
 
             var existingScore = existingScoresForJudge.FirstOrDefault(s =>
                 s.CriteriaId == request.CriteriaId);
@@ -77,14 +110,9 @@ namespace SEAL.NET.Services.Implementations
                 existingScore.CreatedAt = DateTime.UtcNow;
 
                 await _context.SaveChangesAsync();
-                await _auditLogService.LogAsync(
-                    judgeId,
-                    "update_score",
-                    "Score",
-                    existingScore.ScoreId.ToString(),
-                    $"Updated score for team '{submission.Team?.TeamName}' in round '{submission.Round?.RoundName}'.");
-
-                return ServiceResult.OkMessage("Score updated successfully.");
+                return (ServiceResult.OkMessage("Score updated successfully."), new AuditEntry(
+                    "update_score", "Score", existingScore.ScoreId.ToString(),
+                    $"Updated score for team '{submission.Team?.TeamName}' in round '{submission.Round?.RoundName}'."));
             }
 
             var score = new Score
@@ -98,14 +126,9 @@ namespace SEAL.NET.Services.Implementations
 
             _context.Scores.Add(score);
             await _context.SaveChangesAsync();
-            await _auditLogService.LogAsync(
-                judgeId,
-                "submit_score",
-                "Score",
-                score.ScoreId.ToString(),
-                $"Submitted score for team '{submission.Team?.TeamName}' in round '{submission.Round?.RoundName}'.");
-
-            return ServiceResult.Ok(new { message = "Score submitted successfully.", score.ScoreId });
+            return (ServiceResult.Ok(new { message = "Score submitted successfully.", score.ScoreId }), new AuditEntry(
+                "submit_score", "Score", score.ScoreId.ToString(),
+                $"Submitted score for team '{submission.Team?.TeamName}' in round '{submission.Round?.RoundName}'."));
         }
 
         public async Task<ServiceResult> GetMyAssignedSubmissionsAsync(Guid judgeId)
@@ -176,14 +199,15 @@ namespace SEAL.NET.Services.Implementations
                 .Include(s => s.Judge)
                 .Where(s => s.SubmissionId == submissionId);
 
-            if (!isAdmin)
-            {
-                scoresQuery = scoresQuery.Where(s => s.JudgeId == judgeId);
-            }
+            // A judge sees their own marks, drafts included. An admin sees the average that
+            // the ranking uses, which leaves drafts out.
+            scoresQuery = isAdmin
+                ? scoresQuery.Where(s => s.IsLocked)
+                : scoresQuery.Where(s => s.JudgeId == judgeId);
 
             var existingScores = await scoresQuery.ToListAsync();
 
-            var isLocked = isAdmin || (existingScores.Any() && existingScores.All(s => s.IsLocked));
+            var isLocked = isAdmin || submission.Round!.IsCompleted || (existingScores.Any() && existingScores.All(s => s.IsLocked));
 
             var response = new ScoreEvaluationResponse
             {
@@ -203,11 +227,11 @@ namespace SEAL.NET.Services.Implementations
                 {
                     RoundId = submission.Round!.RoundId,
                     RoundName = submission.Round.RoundName,
+                    IsClosed = submission.Round.IsCompleted,
                     // Same rule RoundService.AdvanceRoundAsync applies when advancing
                     // or eliminating: the round's own threshold, or 40% of the total
                     // criteria weight when it has none.
-                    PassThreshold = submission.Round.PassThreshold
-                        ?? (criteria.Sum(c => c.Weight) * 0.4m)
+                    PassThreshold = ScoreRules.PassThreshold(submission.Round, criteria.Sum(c => c.Weight))
                 },
                 Criteria = criteria.Select(c =>
                 {
@@ -256,6 +280,25 @@ namespace SEAL.NET.Services.Implementations
             if (isAdmin)
                 return ServiceResult.Forbidden();
 
+            Submission? submission = null;
+            var result = await LockedTransaction.RunAsync(_context, _logger, LockForScoring(request.SubmissionId), async () =>
+            {
+                (var outcome, submission) = await TrySaveEvaluationAsync(judgeId, request);
+                // In the same transaction, so a score never exists without its audit entry.
+                if (outcome.Outcome == ServiceOutcome.Ok)
+                    await AuditEvaluationAsync(judgeId, submission!, request.Finalize);
+                return outcome;
+            });
+
+            if (result.Outcome == ServiceOutcome.Ok && request.Finalize)
+                await AfterCommit.NotifyAsync(_context, _logger, () => NotifyTeamAsync(submission!));
+
+            return result;
+        }
+
+        private async Task<(ServiceResult Result, Submission? Submission)> TrySaveEvaluationAsync(
+            Guid judgeId, SaveEvaluationRequest request)
+        {
             var submission = await _context.Submissions
                 .Include(s => s.Team)
                     .ThenInclude(t => t!.Members)
@@ -263,22 +306,22 @@ namespace SEAL.NET.Services.Implementations
                 .FirstOrDefaultAsync(s => s.SubmissionId == request.SubmissionId);
 
             if (submission == null)
-                return ServiceResult.NotFound("Submission not found.");
+                return (ServiceResult.NotFound("Submission not found."), null);
 
-            if (!isAdmin)
-            {
-                var isAssigned = await _context.JudgeAssignments.AnyAsync(a =>
-                    a.JudgeId == judgeId &&
-                    a.RoundId == submission.RoundId &&
-                    a.CategoryId == submission.Team!.CategoryId &&
-                    (a.TeamId == null || a.TeamId == submission.TeamId));
+            if (submission.Round!.IsCompleted)
+                return (ServiceResult.BadRequest("This round is closed, so its scores can no longer change."), null);
 
-                if (!isAssigned)
-                    return ServiceResult.Forbidden();
+            var isAssigned = await _context.JudgeAssignments.AnyAsync(a =>
+                a.JudgeId == judgeId &&
+                a.RoundId == submission.RoundId &&
+                a.CategoryId == submission.Team!.CategoryId &&
+                (a.TeamId == null || a.TeamId == submission.TeamId));
 
-                if (await ConflictOfInterest.MentorsTeamAsync(_context, judgeId, submission.TeamId))
-                    return ServiceResult.BadRequest("You mentor this team, so you cannot also score it.");
-            }
+            if (!isAssigned)
+                return (ServiceResult.Forbidden(), null);
+
+            if (await ConflictOfInterest.MentorsTeamAsync(_context, judgeId, submission.TeamId))
+                return (ServiceResult.BadRequest("You mentor this team, so you cannot also score it."), null);
 
             // Check if already locked
             var existingScores = await _context.Scores
@@ -286,7 +329,7 @@ namespace SEAL.NET.Services.Implementations
                 .ToListAsync();
 
             if (existingScores.Any(s => s.IsLocked))
-                return ServiceResult.BadRequest("Scores have already been finalized and cannot be edited.");
+                return (ServiceResult.BadRequest("Scores have already been finalized and cannot be edited."), null);
 
             // Load criteria for this round to validate score ranges
             var roundCriteria = await _context.Criteria
@@ -300,22 +343,39 @@ namespace SEAL.NET.Services.Implementations
             foreach (var item in distinctScores)
             {
                 if (!roundCriteriaIds.Contains(item.CriteriaId))
-                    return ServiceResult.BadRequest($"Criteria {item.CriteriaId} does not belong to this submission's round.");
+                    return (ServiceResult.BadRequest($"Criteria {item.CriteriaId} does not belong to this submission's round."), null);
 
                 var criteriaEntity = roundCriteria.First(c => c.CriteriaId == item.CriteriaId);
                 if (item.ScoreValue < 0 || item.ScoreValue > criteriaEntity.MaxScore)
-                    return ServiceResult.BadRequest($"Score for '{criteriaEntity.CriteriaName}' must be between 0 and {criteriaEntity.MaxScore}.");
+                    return (ServiceResult.BadRequest($"Score for '{criteriaEntity.CriteriaName}' must be between 0 and {criteriaEntity.MaxScore}."), null);
+            }
+
+            if (request.Finalize)
+            {
+                // Locking now would leave the judge unable to score criteria added later.
+                if (!ScoreRules.CanGivePoints(roundCriteria))
+                    return (ServiceResult.BadRequest("This round has no criteria that give points yet, so scores cannot be finalized."), null);
+
+                // A missing mark would silently count as zero once locked.
+                var scored = distinctScores.Select(s => s.CriteriaId)
+                    .Concat(existingScores.Select(s => s.CriteriaId)).ToHashSet();
+                var missing = roundCriteria.Where(c => !scored.Contains(c.CriteriaId)).Select(c => c.CriteriaName).ToList();
+                if (missing.Count > 0)
+                    return (ServiceResult.BadRequest($"Score every criterion before finalizing. Missing: {string.Join(", ", missing)}."), null);
+
+                // Marks saved by an earlier draft lock too, even when not sent again.
+                foreach (var existing in existingScores)
+                    existing.IsLocked = true;
             }
 
             // Upsert scores
-            foreach (var item in request.Scores)
+            foreach (var item in distinctScores)
             {
                 var existing = existingScores.FirstOrDefault(s => s.CriteriaId == item.CriteriaId);
                 if (existing != null)
                 {
                     existing.ScoreValue = item.ScoreValue;
                     existing.Comment = item.Comment;
-                    existing.IsLocked = request.Finalize;
                     existing.CreatedAt = DateTime.UtcNow;
                 }
                 else
@@ -333,32 +393,28 @@ namespace SEAL.NET.Services.Implementations
             }
 
             await _context.SaveChangesAsync();
-            await _auditLogService.LogAsync(
-                judgeId,
-                request.Finalize ? "finalize_score" : "save_score_draft",
-                "ScoreEvaluation",
-                request.SubmissionId.ToString(),
-                request.Finalize
-                    ? $"Finalized evaluation for team '{submission.Team?.TeamName}' in round '{submission.Round?.RoundName}'."
-                    : $"Saved draft evaluation for team '{submission.Team?.TeamName}' in round '{submission.Round?.RoundName}'.");
-
-            if (request.Finalize)
-            {
-                var memberIds = submission.Team!.Members.Select(m => m.UserId);
-
-                await _notificationService.CreateForUsersAsync(
-                    memberIds,
-                    "Your submission has been scored",
-                    $"A judge has finalized the evaluation of your submission for round '{submission.Round!.RoundName}'. " +
-                    "Open the Submission page to view your score and the judge's feedback.",
-                    "success");
-            }
-
-            var msg = request.Finalize
+            return (ServiceResult.OkMessage(request.Finalize
                 ? "Scores finalized and locked successfully."
-                : "Draft scores saved successfully.";
-
-            return ServiceResult.OkMessage(msg);
+                : "Draft scores saved successfully."), submission);
         }
+
+        private Task AuditEvaluationAsync(Guid judgeId, Submission submission, bool finalized)
+        {
+            var subject = $"evaluation for team '{submission.Team?.TeamName}' in round '{submission.Round?.RoundName}'.";
+            return _auditLogService.LogAsync(
+                judgeId,
+                finalized ? "finalize_score" : "save_score_draft",
+                "ScoreEvaluation",
+                submission.SubmissionId.ToString(),
+                finalized ? $"Finalized {subject}" : $"Saved draft {subject}");
+        }
+
+        private Task NotifyTeamAsync(Submission submission) =>
+            _notificationService.CreateForUsersAsync(
+                submission.Team!.Members.Select(m => m.UserId),
+                "Your submission has been scored",
+                $"A judge has finalized the evaluation of your submission for round '{submission.Round!.RoundName}'. " +
+                "Open the Submission page to view your score and the judge's feedback.",
+                "success");
     }
 }

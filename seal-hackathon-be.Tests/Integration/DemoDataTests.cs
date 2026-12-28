@@ -3,9 +3,13 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using SEAL.NET.Data;
 using SEAL.NET.Helpers;
 using SEAL.NET.Models.Enums;
+using SEAL.NET.Services.Common;
+using SEAL.NET.Services.Implementations;
 using SEAL.NET.Tests.Support;
 
 namespace SEAL.NET.Tests.Integration;
@@ -46,6 +50,54 @@ public sealed class DemoDataTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task The_walkthrough_in_the_README_works()
+    {
+        await using var api = Start(await postgres.CreateDatabaseAsync());
+        var client = api.CreateBrowser();
+        (await LoginAsync(client)).EnsureSuccessStatusCode();
+
+        async Task<JsonElement[]> RankingAsync() => [.. (await client.GetFromJsonAsync<JsonElement>(
+            $"/api/ranking/event/{DemoSeeder.JudgingEventId}")).EnumerateArray()];
+
+        // Level on score, so the earlier submission leads. Fit Folk's high draft marks do not count.
+        var before = await RankingAsync();
+        Assert.Equal(
+            ["Pulse Point", "Med Minders", "Calm Corner", "Fit Folk"],
+            before.Select(t => t.GetProperty("teamName").GetString()));
+
+        await using var db = api.Services.CreateAsyncScope().ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var submission = await db.Submissions.Include(s => s.Round.CriteriaList).SingleAsync(s => s.Team!.TeamName == "Calm Corner");
+        var response = await client.PostAsJsonAsync("/api/judge/scores/evaluation", new
+        {
+            submissionId = submission.SubmissionId,
+            finalize = true,
+            scores = submission.Round.CriteriaList.Select(c => new { criteriaId = c.CriteriaId, scoreValue = 10 })
+        });
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+
+        Assert.Equal(["Calm Corner", "Pulse Point", "Med Minders", "Fit Folk"],
+            (await RankingAsync()).Select(t => t.GetProperty("teamName").GetString()));
+
+        var rounds = new RoundService(db, new FakeNotificationService(), NullLogger<RoundService>.Instance);
+        Assert.Equal(ServiceOutcome.Ok, (await rounds.AdvanceRoundAsync(submission.RoundId)).Outcome);
+        Assert.Equal(["Calm Corner", "Pulse Point"], await db.Teams.AsNoTracking()
+            .Where(t => t.CurrentRound!.EventId == DemoSeeder.JudgingEventId && t.CurrentRound.RoundName == "Final")
+            .OrderBy(t => t.TeamName).Select(t => t.TeamName).ToListAsync());
+    }
+
+    [Fact]
+    public async Task The_judge_page_shows_no_deadline_once_all_have_passed()
+    {
+        await using var api = Start(await postgres.CreateDatabaseAsync());
+        var client = api.CreateBrowser();
+        (await LoginAsync(client)).EnsureSuccessStatusCode();
+
+        var dashboard = await client.GetFromJsonAsync<JsonElement>("/api/judge/dashboard");
+
+        Assert.Equal(JsonValueKind.Null, dashboard.GetProperty("stats").GetProperty("nearestDeadline").ValueKind);
+    }
+
+    [Fact]
     public async Task Data_follows_the_rules_the_app_enforces()
     {
         var connectionString = await postgres.CreateDatabaseAsync();
@@ -64,7 +116,7 @@ public sealed class DemoDataTests(PostgresFixture postgres)
 
         // Whoever was eliminated really was below the bar, and nobody else was.
         var qualifiers = await db.Submissions
-            .Where(s => s.Round.RoundOrder == 1)
+            .Where(s => s.Round.RoundOrder == 1 && s.Round.EventId == DemoSeeder.FinishedEventId)
             .Select(s => new
             {
                 s.Team.Status,
@@ -82,7 +134,7 @@ public sealed class DemoDataTests(PostgresFixture postgres)
         await using (var second = Start(connectionString)) second.CreateBrowser();
 
         await using var db = PostgresFixture.CreateContext(connectionString);
-        Assert.Equal(2, await db.Events.CountAsync());
+        Assert.Equal(3, await db.Events.CountAsync());
     }
 
     [Fact]

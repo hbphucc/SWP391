@@ -142,7 +142,7 @@ public sealed class Competition
         });
     }
 
-    public void AddScore(Submission submission, ApplicationUser judge, Criteria criteria, decimal value)
+    public void AddScore(Submission submission, ApplicationUser judge, Criteria criteria, decimal value, bool isLocked = true)
     {
         _db.Add(new Score
         {
@@ -150,7 +150,7 @@ public sealed class Competition
             JudgeId = judge.Id,
             CriteriaId = criteria.CriteriaId,
             ScoreValue = value,
-            IsLocked = true
+            IsLocked = isLocked
         });
     }
 }

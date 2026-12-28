@@ -208,4 +208,20 @@ public class TeamMembershipTests(PostgresFixture postgres)
         await using var db = postgres.CreateContext();
         Assert.Equal(1, await db.Teams.CountAsync(t => t.CategoryId == category.CategoryId));
     }
+
+    [Fact]
+    public async Task A_new_team_skips_a_practice_round_that_has_ended()
+    {
+        var (leader, members, category, scored) = await ArrangeAsync(c =>
+        {
+            c.AddRound(isCalibration: true).IsCompleted = true;
+            return (c.AddUser(), new[] { c.AddUser().Id, c.AddUser().Id }, c.Category, c.AddRound());
+        });
+
+        Assert.Equal(ServiceOutcome.Ok, await CreateTeamAsync(
+            leader.Id, category.CategoryId, "Late", members, new SaveBarrier(participants: 1)));
+
+        await using var db = postgres.CreateContext();
+        Assert.Equal(scored.RoundId, (await db.Teams.SingleAsync(t => t.LeaderId == leader.Id)).CurrentRoundId);
+    }
 }

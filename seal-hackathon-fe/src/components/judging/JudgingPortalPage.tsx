@@ -71,6 +71,7 @@ type AssignedTeam = {
   judgingStatus: string;
   scoreState: string;
   isLocked: boolean;
+  isRoundClosed: boolean;
   myScore: number | null;
   lastJudgedAt: string | null;
 };
@@ -248,7 +249,8 @@ export default function JudgingPortalPage() {
     return teams.filter((t) => {
       if (eventFilter && t.eventId !== eventFilter) return false;
       if (statusFilter === "judged" && !(t.judgingStatus === "Judged" || t.judgingStatus === "InProgress")) return false;
-      if (statusFilter === "notjudged" && t.judgingStatus !== "NotJudged") return false;
+      // Work still to do, the same teams the "Awaiting Your Score" card counts.
+      if (statusFilter === "notjudged" && (t.judgingStatus !== "NotJudged" || t.isRoundClosed)) return false;
       if (statusFilter === "submitted" && t.submissionStatus !== "Submitted") return false;
       if (statusFilter === "notsubmitted" && t.submissionStatus !== "NotSubmitted") return false;
       if (q && !t.teamName.toLowerCase().includes(q) && !(t.projectName ?? "").toLowerCase().includes(q)) return false;
@@ -397,7 +399,7 @@ export default function JudgingPortalPage() {
                   {t.demoUrl && <a className="btn btn-secondary btn-sm" href={t.demoUrl} target="_blank" rel="noopener noreferrer">Demo <ExternalLink size={12} /></a>}
                   {t.slideUrl && <a className="btn btn-secondary btn-sm" href={t.slideUrl} target="_blank" rel="noopener noreferrer">Slides <ExternalLink size={12} /></a>}
                   {action.disabled ? (
-                    <button className="btn btn-sm btn-secondary" disabled title="This team has not submitted yet">{action.label}</button>
+                    <button className="btn btn-sm btn-secondary" disabled title={t.isRoundClosed ? "This round is closed" : "This team has not submitted yet"}>{action.label}</button>
                   ) : (
                     <Link href={`/dashboard/judging/${t.submissionId}${buildScoreQuery()}`}>
                       <button className={`btn btn-sm ${action.variant}`}>{action.label} <ChevronRight size={13} /></button>
@@ -440,7 +442,7 @@ export default function JudgingPortalPage() {
               </div>
               <div>
                 <div className={styles.progressRow}>
-                  <span>{ev.judgedTeams}/{ev.assignedTeams - ev.notSubmittedTeams} scored</span>
+                  <span>{ev.judgedTeams}/{ev.judgedTeams + ev.notJudgedTeams} scored</span>
                   <span>{formatScore(ev.progressPercentage, "0")}%</span>
                 </div>
                 <div className="progress">
@@ -583,11 +585,14 @@ export default function JudgingPortalPage() {
 }
 
 function actionFor(t: AssignedTeam): { label: string; variant: string; disabled: boolean } {
+  if (t.isRoundClosed && t.judgingStatus !== "Judged" && t.judgingStatus !== "InProgress") {
+    return { label: "Round closed", variant: "btn-secondary", disabled: true };
+  }
   if (t.submissionStatus === "NotSubmitted" || !t.submissionId) {
     return { label: "Awaiting submission", variant: "btn-secondary", disabled: true };
   }
   if (t.judgingStatus === "Judged" || t.judgingStatus === "InProgress") {
-    return t.isLocked
+    return t.isLocked || t.isRoundClosed
       ? { label: "View Score", variant: "btn-secondary", disabled: false }
       : { label: "Edit Score", variant: "btn-primary", disabled: false };
   }

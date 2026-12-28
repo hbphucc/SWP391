@@ -6,6 +6,7 @@ using SEAL.NET.DTOs.Round;
 using SEAL.NET.Models.Entities;
 using SEAL.NET.Models.Enums;
 using SEAL.NET.Repositories.Interfaces;
+using SEAL.NET.Services.Common;
 using SEAL.NET.Services.Interfaces;
 
 namespace SEAL.NET.Services.Implementations
@@ -155,6 +156,7 @@ namespace SEAL.NET.Services.Implementations
                     RoundOrder = r.RoundOrder,
                     MaxTeamsAdvancing = r.MaxTeamsAdvancing,
                     PassThreshold = r.PassThreshold,
+                    IsCalibration = r.IsCalibration,
                     PromptDocumentId = r.PromptDocumentId
                 };
                 _context.Rounds.Add(newRound);
@@ -263,6 +265,27 @@ namespace SEAL.NET.Services.Implementations
             return (true, "Deleted successfully.");
         }
 
+        /// <summary>
+        /// Criteria can no longer be edited once the event starts, and a round without them
+        /// cannot be closed, so a missing rubric has to be caught before then.
+        /// </summary>
+        private async Task<string?> RefuseIfRoundsCannotBeScoredAsync(Guid eventId)
+        {
+            var rounds = await _context.Rounds.AsNoTracking()
+                .Include(r => r.CriteriaList)
+                .Where(r => r.EventId == eventId && !r.IsCalibration)
+                .OrderBy(r => r.RoundOrder)
+                .ToListAsync();
+            if (rounds.Count == 0)
+                return "The event needs at least one round that is not a practice round.";
+
+            var missing = rounds.Where(r => !ScoreRules.CanGivePoints(r.CriteriaList)).Select(r => r.RoundName).ToList();
+
+            return missing.Count == 0
+                ? null
+                : $"Every round needs scoring criteria that give points. Missing: {string.Join(", ", missing)}.";
+        }
+
         public async Task<(bool Success, string Message)> PublishEventAsync(Guid id, Guid actorId)
         {
             _ = actorId;
@@ -277,6 +300,9 @@ namespace SEAL.NET.Services.Implementations
 
             if (eventItem.Rounds.Count == 0)
                 return (false, "Cannot publish an event without at least one round.");
+
+            var refusal = await RefuseIfRoundsCannotBeScoredAsync(id);
+            if (refusal != null) return (false, refusal);
 
             eventItem.Status = EventStatus.Published;
             await _eventRepository.SaveChangesAsync();
@@ -294,6 +320,9 @@ namespace SEAL.NET.Services.Implementations
 
             if (DateTime.UtcNow < eventItem.StartDate)
                 return (false, "Event cannot be started before its StartDate.");
+
+            var refusal = await RefuseIfRoundsCannotBeScoredAsync(id);
+            if (refusal != null) return (false, refusal);
 
             eventItem.Status = EventStatus.Ongoing;
             await _eventRepository.SaveChangesAsync();
@@ -413,6 +442,8 @@ namespace SEAL.NET.Services.Implementations
                         SubmissionDeadline = r.SubmissionDeadline,
                         HasSubmissions = r.Submissions.Any(),
                         PassThreshold = r.PassThreshold,
+                        IsCalibration = r.IsCalibration,
+                        IsCompleted = r.IsCompleted,
                         PromptDocumentId = r.PromptDocumentId,
                         PromptFileName = r.PromptDocument?.FileName
                     }).ToList()

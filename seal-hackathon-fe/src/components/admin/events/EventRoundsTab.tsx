@@ -50,6 +50,9 @@ export default function EventRoundsTab({
   onUploadError,
   onUploadSuccess,
 }: EventRoundsTabProps) {
+  // Closing this one ends the competition. A practice round never does.
+  const finalRoundId = selectedEvent.rounds.filter((round) => !round.isCalibration).at(-1)?.roundId;
+
   return (
     <div>
       {selectedEvent.rounds.length === 0 && (
@@ -73,10 +76,11 @@ export default function EventRoundsTab({
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "1rem", flexWrap: "wrap" }}>
             <div>
               <div style={{ fontWeight: 650, color: "var(--color-text)" }}>
-                Round {index + 1}: {round.roundName}
+                Round {index + 1}: {round.roundName} {round.isCalibration && "(Practice)"}
               </div>
               <div style={{ fontSize: "0.8rem", color: "var(--color-text-3)", marginTop: "0.25rem" }}>
-                Deadline: {toDisplayDate(round.submissionDeadline)} | Top {round.maxTeamsAdvancing} advance | Pass {round.passThreshold ?? "default"}
+                Deadline: {toDisplayDate(round.submissionDeadline)}
+                {!round.isCalibration && ` | Top ${round.maxTeamsAdvancing} advance | Pass ${round.passThreshold ?? "default"}`}
                 {round.promptFileName && (
                   <span style={{ marginLeft: "1rem", color: "var(--color-primary)", fontWeight: 500 }}>
                     Prompt: {round.promptFileName}
@@ -99,16 +103,18 @@ export default function EventRoundsTab({
               </button>
               <button
                 className="btn btn-secondary btn-sm"
-                onClick={() => onAdvanceRound(round, index === selectedEvent.rounds.length - 1)}
+                onClick={() => onAdvanceRound(round, round.roundId === finalRoundId)}
                 disabled={round.isCompleted || advancingId !== "" || loading || saving || deletingRoundId !== "" || selectedEvent.status === "Completed"}
               >
                 {advancingId === round.roundId
                   ? <span className="spinner" />
                   : round.isCompleted || selectedEvent.status === "Completed"
                     ? "Completed"
-                    : index === selectedEvent.rounds.length - 1
-                      ? "End Competition & Reveal Scores"
-                      : "End Round & Reveal Scores"}
+                    : round.isCalibration
+                      ? "End Practice Round"
+                      : round.roundId === finalRoundId
+                        ? "End Competition & Reveal Scores"
+                        : "End Round & Reveal Scores"}
               </button>
             </div>
           </div>

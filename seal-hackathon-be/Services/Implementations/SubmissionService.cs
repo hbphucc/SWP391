@@ -13,15 +13,18 @@ namespace SEAL.NET.Services.Implementations
         private readonly ApplicationDbContext _context;
         private readonly INotificationService _notificationService;
         private readonly IAuditLogService _auditLogService;
+        private readonly ILogger<SubmissionService> _logger;
 
         public SubmissionService(
             ApplicationDbContext context,
             INotificationService notificationService,
-            IAuditLogService auditLogService)
+            IAuditLogService auditLogService,
+            ILogger<SubmissionService> logger)
         {
             _context = context;
             _notificationService = notificationService;
             _auditLogService = auditLogService;
+            _logger = logger;
         }
 
         private async Task NotifySubmissionReceivedAsync(Team team, Round round, bool isUpdate)
@@ -85,79 +88,87 @@ namespace SEAL.NET.Services.Implementations
                 return ServiceResult.BadRequest("Presentation / Report URL is required.");
             }
 
-            var team = await _context.Teams
-                .Include(t => t.Members)
-                .FirstOrDefaultAsync(t => t.TeamId == request.TeamId);
+            Team? team = null;
+            Round? round = null;
+            var isUpdate = false;
+            // Shares the round, so teams do not block each other but closing it waits for them.
+            // A submission that arrives while the round is closing waits too, and is then refused.
+            FormattableString lockRound = $"""SELECT 1 FROM "Rounds" WHERE "RoundId" = {request.RoundId} FOR SHARE""";
+            var result = await LockedTransaction.RunAsync(_context, _logger, lockRound, async () =>
+            {
+                (var outcome, team, round, isUpdate) = await TrySubmitAsync(currentUserId, request);
+                return outcome;
+            });
 
+            if (result.Outcome == ServiceOutcome.Ok)
+                await AfterCommit.NotifyAsync(_context, _logger, () => NotifySubmissionReceivedAsync(team!, round!, isUpdate));
+
+            return result;
+        }
+
+        /// <summary>Checks the rules and saves. The caller commits and sends the notices.</summary>
+        private async Task<(ServiceResult Result, Team? Team, Round? Round, bool IsUpdate)> TrySubmitAsync(
+            Guid currentUserId, CreateSubmissionRequest request)
+        {
+            // Without this, sending the form twice at once would leave the team with two submissions.
+            await _context.Database.ExecuteSqlAsync(
+                $"""SELECT 1 FROM "Teams" WHERE "TeamId" = {request.TeamId} FOR NO KEY UPDATE""");
+
+            var team = await _context.Teams.FirstOrDefaultAsync(t => t.TeamId == request.TeamId);
             if (team == null)
-                return ServiceResult.NotFound("Team not found.");
+                return Refused(ServiceResult.NotFound("Team not found."));
 
             if (team.LeaderId != currentUserId)
-                return ServiceResult.Forbidden();
-
-            if (team.Status != TeamStatus.Approved)
-                return ServiceResult.BadRequest("Only approved teams can submit.");
-
-            if (team.CurrentRoundId != request.RoundId)
-                return ServiceResult.BadRequest("Team can only submit for its current round.");
+                return Refused(ServiceResult.Forbidden());
 
             var round = await _context.Rounds.FindAsync(request.RoundId);
             if (round == null)
-                return ServiceResult.NotFound("Round not found.");
+                return Refused(ServiceResult.NotFound("Round not found."));
+
+            // Before the team's own status: a team eliminated by the closing should learn why.
+            if (round.IsCompleted)
+                return Refused(ServiceResult.BadRequest("This round is closed, so it no longer takes submissions."));
+
+            if (team.Status != TeamStatus.Approved)
+                return Refused(ServiceResult.BadRequest("Only approved teams can submit."));
+
+            if (team.CurrentRoundId != request.RoundId)
+                return Refused(ServiceResult.BadRequest("Team can only submit for its current round."));
 
             if (DateTime.UtcNow > round.SubmissionDeadline)
-                return ServiceResult.BadRequest("Submission deadline has passed.");
+                return Refused(ServiceResult.BadRequest("Submission deadline has passed."));
 
-            var existingSubmission = await _context.Submissions
+            var submission = await _context.Submissions
                 .FirstOrDefaultAsync(s => s.TeamId == request.TeamId && s.RoundId == request.RoundId);
+            var isUpdate = submission != null;
 
-            if (existingSubmission != null)
+            if (submission == null)
             {
-                existingSubmission.RepositoryUrl = request.RepositoryUrl;
-                existingSubmission.DemoUrl = request.DemoUrl;
-                existingSubmission.SlideUrl = request.SlideUrl;
-                existingSubmission.SubmittedAt = DateTime.UtcNow;
-
-                await _context.SaveChangesAsync();
-                await _auditLogService.LogAsync(
-                    currentUserId,
-                    "update_submission",
-                    "Submission",
-                    existingSubmission.SubmissionId.ToString(),
-                    $"Updated submission for team '{team.TeamName}' in round '{round.RoundName}'.");
-                await NotifySubmissionReceivedAsync(team, round, isUpdate: true);
-
-                return ServiceResult.Ok(new
-                {
-                    message = "Submission updated successfully.",
-                    existingSubmission.SubmissionId
-                });
+                submission = new Submission { TeamId = request.TeamId, RoundId = request.RoundId };
+                _context.Submissions.Add(submission);
             }
 
-            var submission = new Submission
-            {
-                TeamId = request.TeamId,
-                RoundId = request.RoundId,
-                RepositoryUrl = request.RepositoryUrl,
-                DemoUrl = request.DemoUrl,
-                SlideUrl = request.SlideUrl
-            };
-
-            _context.Submissions.Add(submission);
+            submission.RepositoryUrl = request.RepositoryUrl;
+            submission.DemoUrl = request.DemoUrl;
+            submission.SlideUrl = request.SlideUrl;
+            submission.SubmittedAt = DateTime.UtcNow;
             await _context.SaveChangesAsync();
+
+            var subject = $"submission for team '{team.TeamName}' in round '{round.RoundName}'.";
             await _auditLogService.LogAsync(
                 currentUserId,
-                "create_submission",
+                isUpdate ? "update_submission" : "create_submission",
                 "Submission",
                 submission.SubmissionId.ToString(),
-                $"Created submission for team '{team.TeamName}' in round '{round.RoundName}'.");
-            await NotifySubmissionReceivedAsync(team, round, isUpdate: false);
+                isUpdate ? $"Updated {subject}" : $"Created {subject}");
 
-            return ServiceResult.Ok(new
+            return (ServiceResult.Ok(new
             {
-                message = "Submission created successfully.",
+                message = isUpdate ? "Submission updated successfully." : "Submission created successfully.",
                 submission.SubmissionId
-            });
+            }), team, round, isUpdate);
+
+            static (ServiceResult, Team?, Round?, bool) Refused(ServiceResult reason) => (reason, null, null, false);
         }
 
         public async Task<ServiceResult> GetTeamSubmissionsAsync(Guid currentUserId, Guid teamId, bool isAdminOrJudge)
@@ -192,10 +203,7 @@ namespace SEAL.NET.Services.Implementations
                     .Select(g => new
                     {
                         judgeName = g.First().Judge?.FullName ?? "Judge",
-                        totalScore = Math.Round(g.Sum(sc =>
-                            sc.Criteria == null || sc.Criteria.MaxScore == 0
-                                ? 0
-                                : (sc.ScoreValue / sc.Criteria.MaxScore) * sc.Criteria.Weight), 2),
+                        totalScore = Math.Round(g.Sum(ScoreRules.WeightedMark), 2),
                         criteria = g.Select(sc => new
                         {
                             criteriaName = sc.Criteria?.CriteriaName ?? "",
@@ -222,7 +230,7 @@ namespace SEAL.NET.Services.Implementations
                     evaluation = new
                     {
                         isScored = judges.Count > 0,
-                        averageScore = judges.Count > 0 ? Math.Round(judges.Average(j => j.totalScore), 2) : 0,
+                        averageScore = Math.Round(ScoreRules.SubmissionScore(s), 2),
                         judges
                     }
                 };

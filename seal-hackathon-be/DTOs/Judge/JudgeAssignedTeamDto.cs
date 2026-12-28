@@ -23,6 +23,9 @@ namespace SEAL.NET.DTOs.Judge
         public bool IsCalibrationRound { get; set; }
         public DateTime? RoundDeadline { get; set; }
 
+        /// <summary>The results are out, so scores can no longer be added or changed.</summary>
+        public bool IsRoundClosed { get; set; }
+
         public Guid? SubmissionId { get; set; }
         public string? ProjectName { get; set; }
         public DateTime? SubmittedAt { get; set; }

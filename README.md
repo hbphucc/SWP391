@@ -4,6 +4,10 @@
 
 Runs a university hackathon from registration to final ranking.
 
+### [Open the live demo →](https://swp-391-kappa.vercel.app)
+
+The first page can take up to a minute while the free server wakes up.
+
 [![Next.js](https://img.shields.io/badge/Next.js-16-000000?style=for-the-badge&logo=nextdotjs&logoColor=white)](https://nextjs.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -15,6 +19,8 @@ Runs a university hackathon from registration to final ranking.
 </div>
 
 Organisers create an event with rounds, criteria and prizes. Students form teams and submit their work. Judges score it against weighted criteria, and the system ranks the teams and decides who advances.
+
+**Jump to:** [Try it](#try-it) · [My contributions](#my-contributions) · [Engineering challenges](#engineering-challenges) · [Run it locally](#run-it-locally) · [Design notes](docs/DESIGN.md)
 
 ## What it does
 
@@ -41,6 +47,25 @@ All names and results are sample data.
 | **Judging** | **User administration** |
 | ![Scoring form with weighted criteria](docs/images/scoring.jpg) | ![User list with roles and approval status](docs/images/users.jpg) |
 
+## Try it
+
+On the live demo you can register and use the site as a student. Judge, mentor and admin accounts there are not public, so to try judging, [run it locally](#run-it-locally) with the [sample data](#sample-data). It includes an event whose projects are being scored.
+
+| Sign in as ([full addresses](#sample-data)) | What to try |
+|---|---|
+| Student: `demo.student1` | **Rankings** shows how the team won. On the dashboard, **Matchmaking** suggests teammates and says why |
+| Judge: `demo.judge1` | The scoring steps below. **Analytics** shows how closely the judges agree |
+| Mentor: `demo.mentor` | The assigned team, and notes for it |
+| Admin: the account you set in `AdminBootstrap` | Events, rounds and criteria, judge assignments, closing a round, the audit log |
+
+**See a score change the ranking**
+
+1. Sign in as `demo.judge1` and open **Rankings**. Choose *Health Tech Hackathon* and the *Qualifier* round. Pulse Point and Med Minders both have 80. Pulse Point is first because it submitted earlier.
+2. Fit Folk is last with 59, although this judge has a draft of 90 for it. Drafts do not count.
+3. Open **Scoring**, choose Calm Corner, give it 10 for everything and select **Finalize**.
+4. Go back to **Rankings**. Calm Corner has moved from third to first, from 69 to 84.5.
+5. As the admin, open the event's rounds and select **End Round & Reveal Scores** for the Qualifier. Calm Corner and Pulse Point advance, the top two in the ranking.
+
 ## Built with
 
 | Part | Technology |
@@ -60,6 +85,14 @@ flowchart LR
 ```
 
 [docs/DESIGN.md](docs/DESIGN.md) explains the scoring rules, how simultaneous requests are handled, the security choices, and the known limits.
+
+## Engineering challenges
+
+**1. The ranking page and the prizes could disagree.** Three places worked out scores on their own. The ranking put the earlier submission first when scores were equal, but advancing teams and awarding prizes did not, so the team shown first might not have won. Drafts were counted too. Now [one set of rules](seal-hackathon-be/Services/Common/ScoreRules.cs) decides scores and order everywhere, and tests check that final ranks and the champion match the ranking page.
+
+**2. Two people acting at the same moment.** Two students taking the last place in a team, a draft saved while the same judge finalizes in another tab, two admins closing one round: each request passes its check before the other has saved. Team changes run in serializable transactions, so PostgreSQL rejects one request and it runs again with the new data. That did not suit judging, where judges scoring *different* teams clashed too: with 30 saving at once it took over 4 seconds and some were refused. Judging now [locks only the rows it depends on](seal-hackathon-be/Services/Common/LockedTransaction.cs), and the same test finishes in under a quarter of a second with none refused. The tests hold one request at the moment of saving, so the clash happens on every run.
+
+**3. Can the judges' scores be trusted?** An average hides judges who disagree. The analysis page measures agreement with ICC and Krippendorff's alpha. A practice round lets judges score the same sample and compare before the real one, without affecting any result. A judge cannot score a team they mentor.
 
 ## Run it locally
 
@@ -104,7 +137,7 @@ Open http://localhost:3000.
 
 ### Sample data
 
-Set `DemoData:Enabled` to `true` to add one finished event with scores and rankings, and one open for registration. All people in it are invented. Set `DemoData:Password` as well to be able to sign in as:
+Set `DemoData:Enabled` to `true` to add three events: one finished, one being judged and one open for registration. All people in it are invented. Set `DemoData:Password` as well to be able to sign in as:
 
 | Account | Role |
 |---|---|
@@ -158,6 +191,14 @@ seal-hackathon-be.Tests/   Unit and integration tests
 docs/                      Design notes
 ```
 
-## Team
+## My contributions
 
-Built by the SEAL team for SWP391, Software Engineering Project.
+SEAL was built by four students for SWP391, Software Engineering Project. I am [hbphucc](https://github.com/hbphucc), and I worked mainly on the backend:
+
+- **Judging:** the shared scoring and ranking rules, locking scores, and closing rounds safely
+- **Judge agreement:** ICC, Krippendorff's alpha and practice rounds
+- **Data safety:** simultaneous team changes, the mentor and judge conflict check, and keeping emails private
+- **Frontend structure:** moved data loading to React Query and split up the largest pages
+- **Quality and delivery:** backend and frontend tests, CI, security scans, sample data, deployment and these documents
+
+Teammates built much of the rest, including team chat, password reset by email, the mentor workflows, event creation, file storage and the first admin analytics. The [commit history](https://github.com/hbphucc/SWP391/commits/main) shows who did what.
