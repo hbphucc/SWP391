@@ -1,7 +1,10 @@
 "use client";
+import { AlertCircle, Plus, RefreshCw } from "lucide-react";
 import { useTeamsData } from "./useTeamsData";
 import NoTeamView from "./NoTeamView";
 import TeamHeaderBar from "./TeamHeaderBar";
+import TeamSelector from "./TeamSelector";
+import CreateTeamDrawer from "./CreateTeamDrawer";
 import TeamFinalResultsBanner from "./TeamFinalResultsBanner";
 import TeamMembersPanel from "./TeamMembersPanel";
 import MentorJudgePanels from "./MentorJudgePanels";
@@ -12,7 +15,7 @@ import TeamChatPanel from "./TeamChatPanel";
 
 export default function TeamsView() {
   const {
-    currentUser, myTeam, loading, submitting,
+    currentUser, myTeams, myTeam, loading, teamsError, submitting,
     createDrawerOpen, setCreateDrawerOpen,
     memberCodeToAdd, draftTeamName, setDraftTeamName,
     newLeaderCodeOrEmail, setNewLeaderCodeOrEmail,
@@ -20,7 +23,7 @@ export default function TeamsView() {
     mentoringTeams, judgingTeams,
     kickModalOpen, setKickModalOpen, setMemberToKick, kickReason, setKickReason,
     memberSuggestions, showMemberSuggestions,
-    categories, hasActiveEvents, isLeader, canModifyMembers, canKickMembers, showActions,
+    categories, hasActiveEvents, isLeader, canModifyMembers, canKickMembers, canLeave, showActions,
     loadPage,
     handleAcceptInvite, handleDeclineInvite,
     handleMemberInputChange, selectMemberSuggestion,
@@ -40,6 +43,20 @@ export default function TeamsView() {
   if (!currentUser) return null;
 
   if (!myTeam) {
+    // Without an answer we cannot say that the user has no team.
+    if (teamsError) {
+      return (
+        <div className="empty-state">
+          <AlertCircle size={48} className="empty-icon" />
+          <div className="empty-title">Could not load your teams</div>
+          <div className="empty-desc">{teamsError.message}</div>
+          <button className="btn btn-secondary" onClick={loadPage}>
+            <RefreshCw size={15} /> Retry
+          </button>
+        </div>
+      );
+    }
+
     return (
       <NoTeamView
         currentUser={currentUser}
@@ -59,11 +76,14 @@ export default function TeamsView() {
 
   return (
     <div style={{ maxWidth: 900 }}>
+      <TeamSelector teams={myTeams} team={myTeam} />
+
       <TeamHeaderBar
         myTeam={myTeam}
         isLeader={isLeader}
         loading={loading}
         submitting={submitting}
+        canLeave={canLeave}
         onRefresh={loadPage}
         onLeaveTeam={handleLeaveTeam}
       />
@@ -72,7 +92,7 @@ export default function TeamsView() {
 
       <PendingInvitesBanner
         invites={receivedInvites}
-        myTeam={myTeam}
+        myTeams={myTeams}
         currentUserId={currentUser.id}
         onAccept={handleAcceptInvite}
         onDecline={handleDeclineInvite}
@@ -83,6 +103,7 @@ export default function TeamsView() {
         currentUser={currentUser}
         canModifyMembers={canModifyMembers}
         canKickMembers={canKickMembers}
+        canLeave={canLeave}
         showActions={showActions}
         submitting={submitting}
         draftTeamName={draftTeamName}
@@ -117,6 +138,18 @@ export default function TeamsView() {
           onAddMember={handleAddMember}
         />
       )}
+
+      {hasActiveEvents && (
+        <button className="btn btn-secondary" onClick={() => setCreateDrawerOpen(true)}>
+          <Plus size={16} /> Create a team for another event
+        </button>
+      )}
+      <CreateTeamDrawer
+        open={createDrawerOpen}
+        onClose={() => setCreateDrawerOpen(false)}
+        onSuccess={loadPage}
+        categories={categories}
+      />
 
       <KickRequestModal
         open={kickModalOpen}

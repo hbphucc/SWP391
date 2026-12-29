@@ -34,8 +34,8 @@ namespace SEAL.NET.Controllers
             => this.ToActionResult(await _matchmakingService.GetFreeAgentsAsync(eventId, categoryId, search, role));
 
         [HttpGet("matchmaking/suggestions")]
-        public async Task<IActionResult> GetSuggestions()
-            => this.ToActionResult(await _matchmakingService.GetSuggestionsAsync(TryGetCurrentUserId().GetValueOrDefault()));
+        public async Task<IActionResult> GetSuggestions([FromQuery] Guid teamId)
+            => this.ToActionResult(await _matchmakingService.GetSuggestionsAsync(TryGetCurrentUserId().GetValueOrDefault(), teamId));
 
         [HttpPost("teams/invitations")]
         public async Task<IActionResult> CreateInvitation([FromBody] CreateInvitationRequest request)

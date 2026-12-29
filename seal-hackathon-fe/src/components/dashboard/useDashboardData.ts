@@ -3,11 +3,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/api";
 import { useNotifications } from "@/lib/useNotifications";
 import { useAuth } from "@/components/AuthProvider";
+import { useMyTeams } from "@/components/team/useMyTeams";
 import { App } from "antd";
 import type {
   ActivityItem,
   DashboardMetrics,
-  DashboardTeamSummary,
   DeadlineItem,
   InvitationResponse,
   MappedEvent,
@@ -65,12 +65,7 @@ export function useDashboardData() {
     queryKey: ["team-invitations-received"],
     queryFn: () => apiRequest<InvitationResponse[]>("/teams/invitations/received"),
   });
-  // "No team" is an expected 404 — don't retry it; the null is meaningful.
-  const { data: myTeam = null } = useQuery({
-    queryKey: ["my-team"],
-    queryFn: () => apiRequest<DashboardTeamSummary>("/teams/my-team"),
-    retry: false,
-  });
+  const { teams: myTeams } = useMyTeams();
   const { data: myRegistrations = [] } = useQuery({
     queryKey: ["my-registrations"],
     queryFn: () => apiRequest<string[]>("/Events/my-registrations"),
@@ -193,7 +188,7 @@ export function useDashboardData() {
     metrics,
     activities,
     deadlines,
-    myTeam,
+    myTeams,
     myRegistrations,
     userRoles, isAdmin, canJudge, isMemberish, currentUserId,
     handleAcceptInvite, handleDeclineInvite, handleRegisterEvent,

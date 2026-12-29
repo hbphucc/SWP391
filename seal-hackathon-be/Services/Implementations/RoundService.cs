@@ -89,22 +89,53 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.Ok(round);
         }
 
-        public async Task<ServiceResult> CreateRoundAsync(Guid eventId, CreateRoundRequest request)
+        /// <summary>
+        /// A team starts here when it registers. A practice round that has ended is skipped:
+        /// its teams have moved on.
+        /// </summary>
+        private IQueryable<Round> OpeningRound(Guid eventId) => _context.Rounds
+            .Where(r => r.EventId == eventId && !(r.IsCalibration && r.IsCompleted))
+            .OrderBy(r => r.RoundOrder);
+
+        /// <summary>
+        /// Teams only move forward, so nobody would ever reach an open round placed before
+        /// one that has closed.
+        /// </summary>
+        private async Task<ServiceResult?> RefuseOrderAsync(Guid eventId, int roundOrder, Guid? roundId = null)
+        {
+            var others = await _context.Rounds
+                .Where(r => r.EventId == eventId && r.RoundId != roundId && r.RoundOrder >= roundOrder)
+                .Select(r => new { r.RoundName, r.RoundOrder, r.IsCompleted })
+                .ToListAsync();
+
+            if (others.Any(r => r.RoundOrder == roundOrder))
+                return ServiceResult.BadRequest("RoundOrder already exists in this event.");
+
+            var closed = others.Find(r => r.IsCompleted);
+            return closed == null
+                ? null
+                : ServiceResult.Conflict(
+                    "RoundClosed", $"{closed.RoundName} has already closed, so this round has to come after it.");
+        }
+
+        public Task<ServiceResult> CreateRoundAsync(Guid eventId, CreateRoundRequest request) =>
+            LockedTransaction.RunAsync(
+                _context, _logger, EventLock.ToChangeEvent(eventId), () => TryCreateRoundAsync(eventId, request));
+
+        private async Task<ServiceResult> TryCreateRoundAsync(Guid eventId, CreateRoundRequest request)
         {
             var eventItem = await _context.Events.FindAsync(eventId);
 
             if (eventItem == null)
                 return ServiceResult.NotFound("Event not found.");
 
+            var refusal = EventRules.RefuseIfOver(eventItem.Status)
+                ?? await RefuseOrderAsync(eventId, request.RoundOrder);
+            if (refusal != null)
+                return refusal;
+
             if (request.SubmissionDeadline < eventItem.StartDate || request.SubmissionDeadline > eventItem.EndDate)
                 return ServiceResult.BadRequest("SubmissionDeadline must be within event date range.");
-
-            var duplicateOrder = await _context.Rounds.AnyAsync(r =>
-                r.EventId == eventId &&
-                r.RoundOrder == request.RoundOrder);
-
-            if (duplicateOrder)
-                return ServiceResult.BadRequest("RoundOrder already exists in this event.");
 
             var round = new Round
             {
@@ -128,9 +159,7 @@ namespace SEAL.NET.Services.Implementations
             // saying why. Placing them in the event's lowest-order round heals that
             // the same way whichever round is being added, and never pushes a team
             // past a round it has not competed in.
-            var openingRound = await _context.Rounds
-                .Where(r => r.EventId == eventId && !(r.IsCalibration && r.IsCompleted))
-                .OrderBy(r => r.RoundOrder)
+            var openingRound = await OpeningRound(eventId)
                 .Select(r => new { r.RoundId, r.RoundName })
                 .FirstAsync();
 
@@ -152,39 +181,71 @@ namespace SEAL.NET.Services.Implementations
                 });
         }
 
-        public async Task<ServiceResult> UpdateRoundAsync(Guid eventId, Guid roundId, UpdateRoundRequest request)
+        /// <summary>
+        /// Loads the round for a change. Refuses once its results are out, because the rules
+        /// that produced them must stay readable next to them.
+        /// </summary>
+        private Task<ServiceResult> ChangeRoundAsync(
+            Guid eventId, Guid roundId, Func<Round, Event, Task<ServiceResult>> change) =>
+            LockedTransaction.RunAsync(_context, _logger, EventLock.ToChangeEvent(eventId), async () =>
+            {
+                var round = await _context.Rounds
+                    .Include(r => r.Event)
+                    .FirstOrDefaultAsync(r => r.EventId == eventId && r.RoundId == roundId);
+
+                if (round == null)
+                    return ServiceResult.NotFound("Round not found.");
+
+                var over = EventRules.RefuseIfOver(round.Event.Status);
+                if (over != null)
+                    return over;
+
+                return round.IsCompleted
+                    ? ServiceResult.Conflict("RoundClosed", $"{round.RoundName} has closed, so it can no longer change.")
+                    : await change(round, round.Event);
+            });
+
+        /// <summary>A running event can only end by closing a scored round, so one has to remain.</summary>
+        private async Task<ServiceResult?> RefuseIfLastScoredRoundAsync(Round round, Event eventItem)
         {
-            var round = await _context.Rounds
-                .FirstOrDefaultAsync(r => r.EventId == eventId && r.RoundId == roundId);
+            if (round.IsCalibration || eventItem.Status != EventStatus.Ongoing)
+                return null;
 
-            if (round == null)
-                return ServiceResult.NotFound("Round not found.");
+            var another = await _context.Rounds.AnyAsync(r =>
+                r.EventId == round.EventId && r.RoundId != round.RoundId && !r.IsCalibration && !r.IsCompleted);
+            return another
+                ? null
+                : ServiceResult.Conflict(
+                    "LastScoredRound", $"{round.RoundName} is the last scored round, and the running event needs one to end with.");
+        }
 
-            var eventItem = await _context.Events.FindAsync(eventId);
+        public Task<ServiceResult> UpdateRoundAsync(Guid eventId, Guid roundId, UpdateRoundRequest request) =>
+            ChangeRoundAsync(eventId, roundId, (round, eventItem) => TryUpdateRoundAsync(round, eventItem, request));
 
-            if (eventItem == null)
-                return ServiceResult.NotFound("Event not found.");
-
+        private async Task<ServiceResult> TryUpdateRoundAsync(Round round, Event eventItem, UpdateRoundRequest request)
+        {
             if (request.SubmissionDeadline < eventItem.StartDate || request.SubmissionDeadline > eventItem.EndDate)
                 return ServiceResult.BadRequest("SubmissionDeadline must be within event date range.");
 
-            var hasSubmissions = await _context.Submissions.AnyAsync(s => s.RoundId == roundId);
-            if (hasSubmissions &&
-                (request.RoundName != round.RoundName
-                    || request.RoundOrder != round.RoundOrder
-                    || request.MaxTeamsAdvancing != round.MaxTeamsAdvancing))
-            {
+            var rulesChange =
+                request.RoundName != round.RoundName
+                || request.RoundOrder != round.RoundOrder
+                || request.MaxTeamsAdvancing != round.MaxTeamsAdvancing
+                || request.PassThreshold != round.PassThreshold
+                || request.IsCalibration != round.IsCalibration
+                || request.PromptDocumentId != round.PromptDocumentId;
+
+            if (rulesChange && await _context.Submissions.AnyAsync(s => s.RoundId == round.RoundId))
                 return ServiceResult.BadRequest(
                     "After a submission has been made, only the submission deadline can be changed.");
-            }
 
-            var duplicateOrder = await _context.Rounds.AnyAsync(r =>
-                r.EventId == eventId &&
-                r.RoundId != roundId &&
-                r.RoundOrder == request.RoundOrder);
-
-            if (duplicateOrder)
-                return ServiceResult.BadRequest("RoundOrder already exists in this event.");
+            var refusal = request.RoundOrder == round.RoundOrder
+                ? null
+                : await RefuseOrderAsync(eventItem.EventId, request.RoundOrder, round.RoundId);
+            if (refusal == null && request.IsCalibration)
+                refusal = await RefuseIfLastScoredRoundAsync(round, eventItem);
+            if (refusal != null)
+                return refusal;
 
             round.RoundName = request.RoundName;
             round.SubmissionDeadline = request.SubmissionDeadline;
@@ -199,44 +260,31 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.OkMessage("Round updated successfully.");
         }
 
-        public async Task<ServiceResult> DeleteRoundAsync(Guid eventId, Guid roundId)
+        public Task<ServiceResult> DeleteRoundAsync(Guid eventId, Guid roundId) =>
+            ChangeRoundAsync(eventId, roundId, TryDeleteRoundAsync);
+
+        private async Task<ServiceResult> TryDeleteRoundAsync(Round round, Event eventItem)
         {
-            var round = await _context.Rounds
-                .AsNoTracking()
-                .FirstOrDefaultAsync(r => r.EventId == eventId && r.RoundId == roundId);
+            if (await _context.Submissions.AnyAsync(s => s.RoundId == round.RoundId))
+                return ServiceResult.Conflict(
+                    "RoundHasSubmissions", $"Teams have already submitted to {round.RoundName}, so it cannot be deleted.");
 
-            if (round == null)
-                return ServiceResult.NotFound("Round not found.");
+            var refusal = await RefuseIfLastScoredRoundAsync(round, eventItem);
+            if (refusal != null)
+                return refusal;
 
-            // Retrying connections mean EF refuses a transaction opened by hand: a
-            // retry has to replay the whole unit, not resume half of one. Every step
-            // below is a filtered delete, so replaying after a rollback is safe.
-            var strategy = _context.Database.CreateExecutionStrategy();
-            await strategy.ExecuteAsync(async () =>
-            {
-            await using var transaction = await _context.Database.BeginTransactionAsync();
-
-            await _context.Scores
-                .Where(s => s.Submission!.RoundId == roundId || s.Criteria!.RoundId == roundId)
-                .ExecuteDeleteAsync();
-            await _context.JudgeAssignments
-                .Where(j => j.RoundId == roundId)
-                .ExecuteDeleteAsync();
-            await _context.Submissions
-                .Where(s => s.RoundId == roundId)
-                .ExecuteDeleteAsync();
-            await _context.Criteria
-                .Where(c => c.RoundId == roundId)
-                .ExecuteDeleteAsync();
+            // Its teams would otherwise be in no round and could never submit again.
+            var newRoundId = await OpeningRound(eventItem.EventId)
+                .Where(r => r.RoundId != round.RoundId && !r.IsCompleted)
+                .Select(r => (Guid?)r.RoundId)
+                .FirstOrDefaultAsync();
             await _context.Teams
-                .Where(t => t.CurrentRoundId == roundId)
-                .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.CurrentRoundId, (Guid?)null));
-            await _context.Rounds
-                .Where(r => r.RoundId == roundId)
-                .ExecuteDeleteAsync();
+                .Where(t => t.CurrentRoundId == round.RoundId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.CurrentRoundId, newRoundId));
 
-            await transaction.CommitAsync();
-            });
+            await _context.JudgeAssignments.Where(j => j.RoundId == round.RoundId).ExecuteDeleteAsync();
+            await _context.Criteria.Where(c => c.RoundId == round.RoundId).ExecuteDeleteAsync();
+            await _context.Rounds.Where(r => r.RoundId == round.RoundId).ExecuteDeleteAsync();
 
             return ServiceResult.OkMessage("Round deleted successfully.");
         }
@@ -247,8 +295,7 @@ namespace SEAL.NET.Services.Implementations
         {
             var notices = new List<Notice>();
             // Waits for scores and submissions being saved, and holds back new ones until the round is closed.
-            FormattableString lockRound = $"""SELECT 1 FROM "Rounds" WHERE "RoundId" = {roundId} FOR UPDATE""";
-            var result = await LockedTransaction.RunAsync(_context, _logger, lockRound, () =>
+            var result = await LockedTransaction.RunAsync(_context, _logger, EventLock.ToChangeRound(roundId), () =>
             {
                 notices.Clear();
                 return TryAdvanceRoundAsync(roundId, notices);
@@ -290,35 +337,59 @@ namespace SEAL.NET.Services.Implementations
                     $"No judge has finalized a score yet for: {string.Join(", ", waiting)}.");
         }
 
+        /// <summary>
+        /// Rounds close in order. Otherwise a team still in an earlier round would later move
+        /// on to one that has closed, or be left without a rank when the final ends the event.
+        /// </summary>
+        private async Task<ServiceResult?> RefuseIfTeamsAreBehindAsync(Round round)
+        {
+            var behind = await _context.Teams
+                .Where(t => t.Category.EventId == round.EventId &&
+                            EventRules.Competing.Contains(t.Status) &&
+                            (t.CurrentRound == null || t.CurrentRound.RoundOrder < round.RoundOrder))
+                .OrderBy(t => t.TeamName)
+                .Select(t => t.TeamName)
+                .ToListAsync();
+
+            return behind.Count == 0
+                ? null
+                : ServiceResult.Conflict(
+                    "EarlierRoundOpen",
+                    $"These teams are still in an earlier round: {string.Join(", ", behind)}. Close that round first, or reject them.");
+        }
+
         /// <summary>Applies the results and stages the notices. The caller commits and sends them.</summary>
         private async Task<ServiceResult> TryAdvanceRoundAsync(Guid roundId, List<Notice> notices)
         {
             var currentRound = await _context.Rounds
+                .Include(r => r.Event)
                 .FirstOrDefaultAsync(r => r.RoundId == roundId);
 
             if (currentRound == null)
                 return ServiceResult.NotFound("Round not found.");
 
-            // Idempotency guard: once the event is Completed, advancing again would
-            // recompute ranks and re-fire notifications. Reject early.
-            var hostEvent = await _context.Events.FindAsync(currentRound.EventId);
-            if (hostEvent != null && hostEvent.Status == EventStatus.Completed)
-                return ServiceResult.BadRequest("This event has already been completed.");
-
             // Its results are out. Closing it again would judge a team that was not part of them.
             if (currentRound.IsCompleted)
                 return ServiceResult.BadRequest("This round has already been closed.");
 
+            var notOngoing = EventRules.RefuseUnlessOngoing(currentRound.Event.Status);
+            if (notOngoing != null)
+                return notOngoing;
+
             var nextRound = await _context.Rounds
                 .Where(r => r.EventId == currentRound.EventId &&
                             r.RoundOrder > currentRound.RoundOrder &&
-                            // Never advance teams into a practice round.
-                            !r.IsCalibration)
+                            // Never advance teams into a practice round, or into one that has closed.
+                            !r.IsCalibration && !r.IsCompleted)
                 .OrderBy(r => r.RoundOrder)
                 .FirstOrDefaultAsync();
 
             if (currentRound.IsCalibration)
                 return await ClosePracticeRoundAsync(currentRound, nextRound, notices);
+
+            var leftBehind = await RefuseIfTeamsAreBehindAsync(currentRound);
+            if (leftBehind != null)
+                return leftBehind;
 
             if (nextRound == null)
             {
@@ -451,11 +522,7 @@ namespace SEAL.NET.Services.Implementations
                     }
                 }
 
-                var eventItem = await _context.Events.FindAsync(currentRound.EventId);
-                if (eventItem != null)
-                {
-                    eventItem.Status = EventStatus.Completed;
-                }
+                currentRound.Event.Status = EventStatus.Completed;
                 currentRound.IsCompleted = true;
 
                 await _context.SaveChangesAsync();

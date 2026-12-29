@@ -2,7 +2,7 @@ using System.ComponentModel.DataAnnotations;
 
 namespace SEAL.NET.DTOs.Team
 {
-    public class UpdateMyTeamRequest
+    public class UpdateTeamRequest
     {
         [Required]
         [MaxLength(100)]

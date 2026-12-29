@@ -29,18 +29,12 @@ namespace SEAL.NET.Services.Implementations
             _logger = logger;
         }
 
-        private async Task<Team?> GetCurrentUserTeamAsync(Guid userId)
-        {
-            return await _context.TeamMembers
-                .Where(tm => tm.UserId == userId)
-                .Include(tm => tm.Team!)
-                    .ThenInclude(t => t.Category)
-                .Include(tm => tm.Team!)
-                    .ThenInclude(t => t.Members)
-                        .ThenInclude(m => m.User)
-                .Select(tm => tm.Team)
-                .FirstOrDefaultAsync();
-        }
+        /// <summary>The team with its members' profiles, or null when the user is not in it.</summary>
+        private Task<Team?> FindOwnTeamAsync(Guid userId, Guid teamId) => _context.Teams
+            .Include(t => t.Category)
+            .Include(t => t.Members)
+                .ThenInclude(m => m.User)
+            .FirstOrDefaultAsync(t => t.TeamId == teamId && t.Members.Any(m => m.UserId == userId));
 
         /// <summary>Approved participants, leaving out organisers, judges and mentors.</summary>
         private IQueryable<ApplicationUser> ParticipantsQuery()
@@ -108,15 +102,19 @@ namespace SEAL.NET.Services.Implementations
             }).ToList());
         }
 
-        public async Task<ServiceResult> GetSuggestionsAsync(Guid userId)
+        public async Task<ServiceResult> GetSuggestionsAsync(Guid userId, Guid teamId)
         {
-            var team = await GetCurrentUserTeamAsync(userId);
+            var team = await FindOwnTeamAsync(userId, teamId);
+            if (team == null)
+                return ServiceResult.NotFound("Team not found.");
 
+            // Free in this event. A team in another event does not stop anyone from joining.
+            var eventId = team.Category.EventId;
             var freeAgents = await ParticipantsQuery()
-                .Where(u => u.Id != userId && !_context.TeamMembers.Any(tm => tm.UserId == u.Id))
+                .Where(u => !_context.TeamMembers.Any(tm => tm.UserId == u.Id && tm.Team!.Category.EventId == eventId))
                 .ToListAsync();
 
-            var teammates = team?.Members.Select(m => m.User!).ToList() ?? [];
+            var teammates = team.Members.Select(m => m.User!).ToList();
 
             var suggestions = freeAgents
                 .Select(u => new MatchmakingSuggestionDto
@@ -125,7 +123,7 @@ namespace SEAL.NET.Services.Implementations
                     Name = u.FullName,
                     Role = u.DeveloperRole?.ToString(),
                     Skills = DeveloperProfileOptions.ParseLanguages(u.ProgrammingLanguages),
-                    MatchReasons = team == null ? [] : FindMatchReasons(u, teammates)
+                    MatchReasons = FindMatchReasons(u, teammates)
                 })
                 .OrderByDescending(s => s.MatchReasons.Count)
                 .ThenBy(s => s.Name)
@@ -176,10 +174,10 @@ namespace SEAL.NET.Services.Implementations
         {
             if (currentUserIdRaw == null) return ServiceResult.Unauthorized("Invalid authentication token.");
             var currentUserId = currentUserIdRaw.Value;
-            var team = await GetCurrentUserTeamAsync(currentUserId);
+            var team = await FindOwnTeamAsync(currentUserId, request.TeamId);
 
             if (team == null)
-                return ServiceResult.NotFound("You have not joined any team yet.");
+                return ServiceResult.NotFound("Team not found.");
 
             if (team.LeaderId != currentUserId)
                 return ServiceResult.BadRequest("Only the team leader can invite members.");
@@ -267,23 +265,11 @@ namespace SEAL.NET.Services.Implementations
         {
             if (currentUserIdRaw == null) return ServiceResult.Unauthorized("Invalid authentication token.");
             var currentUserId = currentUserIdRaw.Value;
-            var team = await GetCurrentUserTeamAsync(currentUserId);
 
-            IQueryable<TeamInvitation> query = _context.TeamInvitations
-                .Include(ti => ti.Team)
-                .Include(ti => ti.InviteeUser)
-                .Include(ti => ti.InviterUser);
-
-            if (team != null)
-            {
-                query = query.Where(ti => ti.TeamId == team.TeamId);
-            }
-            else
-            {
-                query = query.Where(ti => ti.InviterUserId == currentUserId);
-            }
-
-            var sent = await query
+            // What a team sent, for its members, plus the user's own requests to join others.
+            var sent = await _context.TeamInvitations
+                .Where(ti => ti.InviterUserId == currentUserId ||
+                             (ti.InviterUserId == ti.Team.LeaderId && ti.Team.Members.Any(m => m.UserId == currentUserId)))
                 .OrderByDescending(ti => ti.CreatedAt)
                 .Select(ti => new InvitationResponseDto
                 {
@@ -401,6 +387,7 @@ namespace SEAL.NET.Services.Implementations
             var invitation = await _context.TeamInvitations
                 .Include(ti => ti.Team)
                     .ThenInclude(t => t.Category)
+                        .ThenInclude(c => c.Event)
                 .Include(ti => ti.InviteeUser)
                 .FirstOrDefaultAsync(ti => ti.Id == id);
 
@@ -412,6 +399,10 @@ namespace SEAL.NET.Services.Implementations
 
             if (invitation.Status != InvitationStatus.Pending)
                 return ServiceResult.BadRequest("This invitation is no longer pending.");
+
+            var over = EventRules.RefuseIfOver(invitation.Team.Category.Event.Status);
+            if (over != null)
+                return over;
 
             var team = await _context.Teams
                 .Include(t => t.Members)

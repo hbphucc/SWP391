@@ -2,35 +2,16 @@
 /* eslint-disable react-hooks/set-state-in-effect */
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AlertCircle, CheckCircle, RefreshCw } from "lucide-react";
+import { AlertCircle, CheckCircle, RefreshCw, Users } from "lucide-react";
 import { App } from "antd";
 import { apiRequest, fetchCurrentUser, apiDownload } from "@/lib/api";
+import TeamSelector from "@/components/team/TeamSelector";
+import type { TeamDto } from "@/components/team/teamTypes";
+import { useMyTeams } from "@/components/team/useMyTeams";
 import FinalResultsBanner from "./FinalResultsBanner";
 import EvaluationFeedbackPanel, { type EvaluationDto } from "./EvaluationFeedbackPanel";
 import RoundInfoPanel from "./RoundInfoPanel";
 import SubmissionForm, { type SubmissionFormState, isValidGithubUrl } from "./SubmissionForm";
-
-type TeamDto = {
-  teamId: string;
-  teamName: string;
-  status: string;
-  leaderId: string;
-  category: {
-    categoryId: string;
-    categoryName: string;
-    eventName?: string | null;
-  };
-  currentRound: {
-    roundId: string;
-    roundName: string;
-    submissionDeadline?: string | null;
-  } | null;
-  promptDocumentId?: string | null;
-  promptFileName?: string | null;
-  eventStatus?: string | null;
-  finalRank?: number | null;
-  finalPrize?: string | null;
-};
 
 type SubmissionDto = {
   submissionId: string;
@@ -44,7 +25,53 @@ type SubmissionDto = {
   evaluation?: EvaluationDto | null;
 };
 
+function LoadingState() {
+  return (
+    <div className="empty-state">
+      <span className="spinner" />
+      <div className="empty-title">Loading submission</div>
+    </div>
+  );
+}
+
+function ErrorState({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div className="empty-state">
+      <AlertCircle size={48} className="empty-icon" />
+      <div className="empty-title">Submission is not ready</div>
+      <div className="empty-desc">{message}</div>
+      <button className="btn btn-secondary" onClick={onRetry}>
+        <RefreshCw size={15} /> Retry
+      </button>
+    </div>
+  );
+}
+
 export default function SubmissionsView() {
+  const { teams, team, isLoading, error, refetch } = useMyTeams();
+
+  if (isLoading) return <LoadingState />;
+  if (!team && error) return <ErrorState message={error.message} onRetry={() => refetch()} />;
+  if (!team) {
+    return (
+      <div className="empty-state">
+        <Users size={48} className="empty-icon" />
+        <div className="empty-title">You are not in a team</div>
+        <div className="empty-desc">Create or join a team before submitting a project.</div>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <TeamSelector teams={teams} team={team} />
+      {/* A new form for each team, so that links typed for one never reach another. */}
+      <TeamSubmission key={team.teamId} team={team} />
+    </>
+  );
+}
+
+function TeamSubmission({ team }: { team: TeamDto }) {
   const { message } = App.useApp();
   const [form, setForm] = useState<SubmissionFormState>({
     repositoryUrl: "",
@@ -56,36 +83,27 @@ export default function SubmissionsView() {
   });
   const [submitting, setSubmitting] = useState(false);
 
-  // One query resolves the whole submission context: identity, the user's team,
-  // and (if a round is active) their submission for that round.
   const {
     data,
     isLoading: loading,
     error,
-    refetch: loadSubmissionContext,
+    refetch: loadSubmission,
   } = useQuery({
-    queryKey: ["submission-context"],
+    queryKey: ["team-submission", team.teamId, team.currentRound?.roundId],
     queryFn: async () => {
-      const [user, myTeam] = await Promise.all([
+      const [user, submissions] = await Promise.all([
         fetchCurrentUser(),
-        apiRequest<TeamDto>("/teams/my-team"),
+        team.currentRound ? apiRequest<SubmissionDto[]>(`/submissions/team/${team.teamId}`) : [],
       ]);
-      let submission: SubmissionDto | null = null;
-      if (myTeam.currentRound) {
-        const submissions = await apiRequest<SubmissionDto[]>(`/submissions/team/${myTeam.teamId}`);
-        submission = submissions.find((item) => item.round.roundId === myTeam.currentRound?.roundId) ?? null;
-      }
-      return { user, team: myTeam, submission };
+      return { user, submission: submissions.find((item) => item.round.roundId === team.currentRound?.roundId) ?? null };
     },
   });
 
-  const team = data?.team ?? null;
   const currentUserId = data?.user.id ?? "";
   const isSubmitted = Boolean(data?.submission);
   const evaluation = data?.submission?.evaluation?.isScored ? data.submission.evaluation : null;
-  const loadError = error ? (error instanceof Error ? error.message : "Could not load submission context.") : "";
 
-  const isApproved = team?.status === "Approved" || team?.status === "Active" || team?.status === "Champion";
+  const isApproved = team.status === "Approved" || team.status === "Active" || team.status === "Champion";
 
   // Prefill the editable form from the loaded submission (re-seeds after refetch,
   // e.g. once a new submission lands).
@@ -103,7 +121,7 @@ export default function SubmissionsView() {
   }, [data?.submission]);
 
   const handleDownloadPrompt = async () => {
-    if (!team?.promptDocumentId) return;
+    if (!team.promptDocumentId) return;
     try {
       const blob = await apiDownload(`/Documents/${team.promptDocumentId}/download`);
       const url = URL.createObjectURL(blob);
@@ -121,11 +139,6 @@ export default function SubmissionsView() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-
-    if (!team) {
-      message.error("You need a team before submitting.");
-      return;
-    }
 
     if (!team.currentRound) {
       message.error("Your team has no active round to submit for.");
@@ -187,7 +200,7 @@ export default function SubmissionsView() {
       });
 
       message.success("Project submitted successfully.");
-      await loadSubmissionContext();
+      await loadSubmission();
     } catch (err) {
       message.error(err instanceof Error ? err.message : "Could not submit project.");
     } finally {
@@ -195,27 +208,8 @@ export default function SubmissionsView() {
     }
   };
 
-  if (loading) {
-    return (
-      <div className="empty-state">
-        <span className="spinner" />
-        <div className="empty-title">Loading submission</div>
-      </div>
-    );
-  }
-
-  if (loadError) {
-    return (
-      <div className="empty-state">
-        <AlertCircle size={48} className="empty-icon" />
-        <div className="empty-title">Submission is not ready</div>
-        <div className="empty-desc">{loadError}</div>
-        <button className="btn btn-secondary" onClick={() => loadSubmissionContext()}>
-          <RefreshCw size={15} /> Retry
-        </button>
-      </div>
-    );
-  }
+  if (loading) return <LoadingState />;
+  if (error) return <ErrorState message={error.message} onRetry={() => loadSubmission()} />;
 
   return (
     <div style={{ maxWidth: 800 }}>
@@ -226,17 +220,17 @@ export default function SubmissionsView() {
         {isSubmitted && <span className="badge badge-success"><CheckCircle size={14} style={{ marginRight: 4 }} /> Submitted</span>}
       </div>
 
-      <FinalResultsBanner finalRank={team?.finalRank} finalPrize={team?.finalPrize} />
+      <FinalResultsBanner finalRank={team.finalRank} finalPrize={team.finalPrize} />
 
       {evaluation && <EvaluationFeedbackPanel evaluation={evaluation} />}
 
       <div className="glass-card">
         <RoundInfoPanel
-          eventName={team?.category?.eventName}
-          currentRound={team?.currentRound ?? null}
-          promptDocumentId={team?.promptDocumentId}
-          promptFileName={team?.promptFileName}
-          eventStatus={team?.eventStatus}
+          eventName={team.category.eventName}
+          currentRound={team.currentRound}
+          promptDocumentId={team.promptDocumentId}
+          promptFileName={team.promptFileName}
+          eventStatus={team.eventStatus}
           isApproved={isApproved}
           onDownloadPrompt={handleDownloadPrompt}
         />
@@ -248,10 +242,10 @@ export default function SubmissionsView() {
           submitting={submitting}
           isSubmitted={isSubmitted}
           isApproved={isApproved}
-          teamStatus={team?.status}
-          eventStatus={team?.eventStatus}
-          isLeader={team ? team.leaderId === currentUserId : false}
-          submissionDeadline={team?.currentRound?.submissionDeadline}
+          teamStatus={team.status}
+          eventStatus={team.eventStatus}
+          isLeader={team.leaderId === currentUserId}
+          submissionDeadline={team.currentRound?.submissionDeadline}
         />
       </div>
     </div>

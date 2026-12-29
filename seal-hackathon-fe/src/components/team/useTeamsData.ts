@@ -1,9 +1,9 @@
-/* eslint-disable react-hooks/set-state-in-effect */
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
 import { apiRequest, fetchCurrentUser } from "@/lib/api";
-import type { EventDto, InvitationResponse, MemberSuggestion, TeamDto, TeamMember } from "./teamTypes";
+import { teamPermissions, type EventDto, type InvitationResponse, type MemberSuggestion, type TeamDto, type TeamMember } from "./teamTypes";
+import { useMyTeams } from "./useMyTeams";
 
 export function useTeamsData() {
   const { message, modal } = App.useApp();
@@ -11,38 +11,35 @@ export function useTeamsData() {
   const [submitting, setSubmitting] = useState(false);
   const [createDrawerOpen, setCreateDrawerOpen] = useState(false);
   const [memberCodeToAdd, setMemberCodeToAdd] = useState("");
-  const [draftTeamName, setDraftTeamName] = useState("");
+  // Belongs to one team, so switching to another starts from that team's own name.
+  const [nameDraft, setNameDraft] = useState<{ teamId: string; name: string } | null>(null);
   const [newLeaderCodeOrEmail, setNewLeaderCodeOrEmail] = useState("");
 
   const { data: currentUser = null } = useQuery({ queryKey: ["current-user"], queryFn: fetchCurrentUser });
   const { data: events = [] } = useQuery({ queryKey: ["events"], queryFn: () => apiRequest<EventDto[]>("/Events") });
 
-  // Poll my-team every 3s and on window focus so invite acceptance / approval
-  // status propagates without a manual refresh (mirrors the old reloadTeamOnly).
-  const myTeamQuery = useQuery({
-    queryKey: ["my-team"],
-    queryFn: () => apiRequest<TeamDto>("/teams/my-team"),
-    retry: false,
-    refetchInterval: 3000,
-    refetchOnWindowFocus: true,
-  });
-  const myTeam = myTeamQuery.data ?? null;
+  // Polled so that an accepted invitation or an approval shows without a manual refresh.
+  const {
+    teams: myTeams, team: myTeam, isSuccess: teamSettled, isLoading: loading, error: teamsError,
+  } = useMyTeams({ refetchInterval: 3000 });
   const hasTeam = !!myTeam;
-  const teamSettled = myTeamQuery.isFetched;
+  const draftTeamName = nameDraft?.teamId === myTeam?.teamId ? nameDraft?.name ?? "" : myTeam?.teamName ?? "";
+  const setDraftTeamName = (name: string) => {
+    if (myTeam) setNameDraft({ teamId: myTeam.teamId, name });
+  };
   const roles = currentUser?.roles ?? [];
   const isMentor = roles.includes("Mentor");
   const isJudge = roles.includes("Judge");
-  const loading = myTeamQuery.isLoading;
 
-  // Role-scoped lists only matter when the user has no team of their own.
   const { data: rawReceived = [] } = useQuery({
     queryKey: ["team-invitations-received"],
     queryFn: () => apiRequest<InvitationResponse[]>("/teams/invitations/received"),
-    enabled: teamSettled && !hasTeam && !isMentor && !isJudge,
+    enabled: !isMentor && !isJudge,
     refetchInterval: 3000,
   });
   const receivedInvites = useMemo(() => rawReceived.filter((inv) => inv.status === "Pending"), [rawReceived]);
 
+  // Role-scoped lists only matter when the user has no team of their own.
   const { data: mentoringTeams = [] } = useQuery({
     queryKey: ["teams-mentoring"],
     queryFn: () => apiRequest<TeamDto[]>("/teams/mentoring"),
@@ -54,13 +51,8 @@ export function useTeamsData() {
     enabled: teamSettled && !hasTeam && isJudge,
   });
 
-  // Seed the editable team name once the team loads (keep any in-progress edit).
-  useEffect(() => {
-    if (myTeam?.teamName) setDraftTeamName((cur) => cur || myTeam.teamName);
-  }, [myTeam?.teamName]);
-
   const reloadTeamData = () => {
-    void queryClient.invalidateQueries({ queryKey: ["my-team"] });
+    void queryClient.invalidateQueries({ queryKey: ["my-teams"] });
     void queryClient.invalidateQueries({ queryKey: ["team-invitations-received"] });
     void queryClient.invalidateQueries({ queryKey: ["teams-mentoring"] });
     void queryClient.invalidateQueries({ queryKey: ["teams-judging"] });
@@ -113,9 +105,10 @@ export function useTeamsData() {
     setShowMemberSuggestions(false);
   };
 
+  // A person joins an event with one team, so only the other events are on offer.
   const categories = useMemo(
     () =>
-      events.flatMap((event) =>
+      events.filter((event) => !myTeams.some((team) => team.category.eventId === event.eventId)).flatMap((event) =>
         event.categories.map((category) => ({
           ...category,
           eventId: event.eventId,
@@ -123,7 +116,7 @@ export function useTeamsData() {
           registrationEndDate: event.registrationEndDate,
         })),
       ),
-    [events],
+    [events, myTeams],
   );
 
   const hasActiveEvents = useMemo(() => {
@@ -131,9 +124,9 @@ export function useTeamsData() {
     return categories.some(c => new Date(c.registrationEndDate) >= now);
   }, [categories]);
 
-  const isLeader = Boolean(myTeam && currentUser && myTeam.leaderId === currentUser.id);
-  const canModifyMembers = isLeader && (myTeam?.status === "Pending" || myTeam?.status === "Eliminated");
-  const canKickMembers = isLeader;
+  const { isLeader, canModifyMembers, canKickMembers, canLeave } = myTeam
+    ? teamPermissions(myTeam, currentUser?.id)
+    : { isLeader: false, canModifyMembers: false, canKickMembers: false, canLeave: false };
 
   const showActions = useMemo(() => {
     if (!myTeam || !currentUser) return false;
@@ -141,11 +134,11 @@ export function useTeamsData() {
       const isMe = member.userId === currentUser.id;
       const memberIsLeader = member.userId === myTeam.leaderId;
       if (isMe) {
-        return !memberIsLeader || myTeam.members.length === 1;
+        return canLeave && (!memberIsLeader || myTeam.members.length === 1);
       }
       return canKickMembers;
     });
-  }, [myTeam, currentUser, canKickMembers]);
+  }, [myTeam, currentUser, canKickMembers, canLeave]);
 
   const handleAcceptInvite = async (id: string, teamName: string) => {
     try {
@@ -176,7 +169,7 @@ export function useTeamsData() {
 
     setSubmitting(true);
     try {
-      await apiRequest("/teams/my-team/members", {
+      await apiRequest(`/teams/${myTeam.teamId}/invitations`, {
         method: "POST",
         body: JSON.stringify({ studentCodeOrEmail: memberCodeToAdd.trim() }),
       });
@@ -210,7 +203,7 @@ export function useTeamsData() {
         okButtonProps: { danger: true },
         onOk: async () => {
           try {
-            await apiRequest(`/teams/my-team/members/${encodeURIComponent(member.studentCode || member.email)}`, { method: "DELETE" });
+            await apiRequest(`/teams/${myTeam.teamId}/members/${member.userId}`, { method: "DELETE" });
             message.success("Member kicked successfully.");
             reloadTeamData();
           } catch (err) {
@@ -226,7 +219,7 @@ export function useTeamsData() {
 
     setSubmitting(true);
     try {
-      await apiRequest(`/teams/my-team/members/${memberToKick.userId}/kick-request`, {
+      await apiRequest(`/teams/${myTeam.teamId}/members/${memberToKick.userId}/kick-request`, {
         method: "POST",
         body: JSON.stringify({ reason: kickReason.trim() }),
       });
@@ -247,7 +240,7 @@ export function useTeamsData() {
 
     setSubmitting(true);
     try {
-      await apiRequest("/teams/my-team", {
+      await apiRequest(`/teams/${myTeam.teamId}`, {
         method: "PUT",
         body: JSON.stringify({ teamName: draftTeamName.trim() }),
       });
@@ -262,6 +255,7 @@ export function useTeamsData() {
   };
 
   const handleLeaveTeam = () => {
+    if (!myTeam) return;
     const isDisband = isLeader;
     modal.confirm({
       title: isDisband ? "Disband team" : "Leave team",
@@ -272,7 +266,7 @@ export function useTeamsData() {
       okButtonProps: { danger: true },
       onOk: async () => {
         try {
-          await apiRequest("/teams/leave", { method: "POST" });
+          await apiRequest(`/teams/${myTeam.teamId}/leave`, { method: "POST" });
           message.success(isDisband ? "Team disbanded successfully." : "You have left the team.");
           reloadTeamData();
         } catch (err) {
@@ -287,7 +281,7 @@ export function useTeamsData() {
 
     setSubmitting(true);
     try {
-      await apiRequest("/teams/transfer-leader", {
+      await apiRequest(`/teams/${myTeam.teamId}/transfer-leader`, {
         method: "PUT",
         body: JSON.stringify({ newLeaderStudentCodeOrEmail: newLeaderCodeOrEmail.trim() }),
       });
@@ -303,7 +297,7 @@ export function useTeamsData() {
   };
 
   return {
-    currentUser, myTeam, events, loading, submitting,
+    currentUser, myTeams, myTeam, events, loading, teamsError, submitting,
     createDrawerOpen, setCreateDrawerOpen,
     memberCodeToAdd, draftTeamName, setDraftTeamName,
     newLeaderCodeOrEmail, setNewLeaderCodeOrEmail,
@@ -311,7 +305,7 @@ export function useTeamsData() {
     mentoringTeams, judgingTeams,
     kickModalOpen, setKickModalOpen, memberToKick, setMemberToKick, kickReason, setKickReason,
     memberSuggestions, showMemberSuggestions,
-    categories, hasActiveEvents, isLeader, canModifyMembers, canKickMembers, showActions,
+    categories, hasActiveEvents, isLeader, canModifyMembers, canKickMembers, canLeave, showActions,
     loadPage: reloadTeamData,
     handleAcceptInvite, handleDeclineInvite,
     handleMemberInputChange, selectMemberSuggestion,

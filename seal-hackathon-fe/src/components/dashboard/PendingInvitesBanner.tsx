@@ -3,19 +3,19 @@ import type { DashboardTeamSummary, InvitationResponse } from "./dashboardTypes"
 
 interface PendingInvitesBannerProps {
   invites: InvitationResponse[];
-  myTeam: DashboardTeamSummary | null;
+  myTeams: DashboardTeamSummary[];
   currentUserId: string | null;
   onAccept: (id: string, teamName: string) => void;
   onDecline: (id: string) => void;
 }
 
-export default function PendingInvitesBanner({ invites, myTeam, currentUserId, onAccept, onDecline }: PendingInvitesBannerProps) {
+export default function PendingInvitesBanner({ invites, myTeams, currentUserId, onAccept, onDecline }: PendingInvitesBannerProps) {
   if (invites.length === 0) return null;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "1rem", marginBottom: "2rem" }}>
       {invites.map((invite) => {
-        const isJoinRequest = myTeam && myTeam.teamId === invite.teamId && myTeam.leaderId === currentUserId;
+        const isJoinRequest = myTeams.some((team) => team.teamId === invite.teamId && team.leaderId === currentUserId);
         return (
           <div
             key={invite.id}

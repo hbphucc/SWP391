@@ -2,6 +2,7 @@
 import { Zap, Send, Inbox } from "lucide-react";
 import { Spin } from "antd";
 import { useMatchmakingData } from "./useMatchmakingData";
+import TeamSelector from "@/components/team/TeamSelector";
 import TeamStatusBanner from "./TeamStatusBanner";
 import SuggestionsTab from "./SuggestionsTab";
 import SentInvitesTab from "./SentInvitesTab";
@@ -9,7 +10,7 @@ import ReceivedInvitesTab from "./ReceivedInvitesTab";
 
 export default function MatchmakingView() {
   const {
-    currentUser, myTeam, loading,
+    currentUser, myTeams, myTeam, loading,
     activeTab, setActiveTab,
     recruitingTeams, loadingRecruiting,
     suggestions, loadingSuggestions, searchQuery, setSearchQuery, skillFilter, setSkillFilter,
@@ -36,6 +37,7 @@ export default function MatchmakingView() {
         </div>
       </div>
 
+      <TeamSelector teams={myTeams} team={myTeam} />
       <TeamStatusBanner myTeam={myTeam} currentUser={currentUser} />
 
       {/* Navigation Tabs */}
@@ -74,7 +76,7 @@ export default function MatchmakingView() {
 
       {activeTab === "sent" && (
         <SentInvitesTab
-          myTeam={myTeam}
+          myTeams={myTeams}
           currentUser={currentUser}
           loadingSent={loadingSent}
           sentInvites={sentInvites}
@@ -85,7 +87,7 @@ export default function MatchmakingView() {
 
       {activeTab === "received" && (
         <ReceivedInvitesTab
-          myTeam={myTeam}
+          myTeams={myTeams}
           currentUser={currentUser}
           loadingReceived={loadingReceived}
           receivedInvites={receivedInvites}

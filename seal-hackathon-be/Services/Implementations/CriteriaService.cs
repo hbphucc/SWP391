@@ -244,9 +244,9 @@ namespace SEAL.NET.Services.Implementations
         /// </summary>
         public Task<ServiceResult> ApplyTemplatesAsync(Guid roundId, ApplyCriteriaTemplateRequest request)
         {
-            // Holds the round, so a judge cannot finalize, nor an admin close it, halfway through.
-            FormattableString lockRound = $"""SELECT 1 FROM "Rounds" WHERE "RoundId" = {roundId} FOR UPDATE""";
-            return LockedTransaction.RunAsync(_context, _logger, lockRound, () => TryApplyTemplatesAsync(roundId, request));
+            // A judge cannot finalize, nor an admin close the round, halfway through.
+            return LockedTransaction.RunAsync(
+                _context, _logger, EventLock.ToChangeRound(roundId), () => TryApplyTemplatesAsync(roundId, request));
         }
 
         private async Task<ServiceResult> TryApplyTemplatesAsync(Guid roundId, ApplyCriteriaTemplateRequest request)

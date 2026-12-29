@@ -11,20 +11,19 @@ namespace SEAL.NET.Services.Interfaces
     public interface ITeamService
     {
         Task<ServiceResult> CreateTeamAsync(Guid currentUserId, CreateTeamRequest request);
-        Task<ServiceResult> GetMyTeamAsync(Guid currentUserId);
+        Task<ServiceResult> GetMyTeamsAsync(Guid currentUserId);
         Task<ServiceResult> GetMentoringTeamsAsync(Guid currentUserId);
         Task<ServiceResult> GetJudgingTeamsAsync(Guid currentUserId);
-        Task<ServiceResult> AddMemberToMyTeamAsync(Guid currentUserId, AddTeamMemberByStudentCodeRequest request);
-        Task<ServiceResult> RemoveMemberFromMyTeamAsync(Guid currentUserId, string studentCode);
-        Task<ServiceResult> LeaveTeamAsync(Guid currentUserId);
-        Task<ServiceResult> UpdateMyTeamAsync(Guid currentUserId, UpdateMyTeamRequest request);
-        Task<ServiceResult> TransferLeaderAsync(Guid currentUserId, TransferLeaderRequest request);
+        Task<ServiceResult> InviteMemberAsync(Guid currentUserId, Guid teamId, AddTeamMemberByStudentCodeRequest request);
+        Task<ServiceResult> LeaveTeamAsync(Guid currentUserId, Guid teamId);
+        Task<ServiceResult> UpdateTeamAsync(Guid currentUserId, Guid teamId, UpdateTeamRequest request);
+        Task<ServiceResult> TransferLeaderAsync(Guid currentUserId, Guid teamId, TransferLeaderRequest request);
         Task<ServiceResult> AddMemberAsync(Guid currentUserId, Guid teamId, AddTeamMemberRequest request);
         Task<ServiceResult> RemoveMemberAsync(Guid currentUserId, Guid teamId, Guid userId);
         Task<ServiceResult> GetTeamByIdAsync(Guid currentUserId, Guid teamId, bool isPrivileged);
         // Mentors are allocated by an organiser per round, so a team no longer picks
         // its own and there is nothing for a mentor to accept or decline.
-        Task<ServiceResult> CreateKickRequestAsync(Guid currentUserId, Guid userId, CreateKickRequestRequest request);
+        Task<ServiceResult> CreateKickRequestAsync(Guid currentUserId, Guid teamId, Guid userId, CreateKickRequestRequest request);
         Task<ServiceResult> GetPendingKickRequestsForJudgeAsync(Guid judgeUserId);
         Task<ServiceResult> ApproveKickRequestAsync(Guid judgeUserId, Guid kickRequestId);
         Task<ServiceResult> RejectKickRequestAsync(Guid judgeUserId, Guid kickRequestId);

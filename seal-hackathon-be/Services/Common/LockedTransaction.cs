@@ -9,7 +9,7 @@ namespace SEAL.NET.Services.Common
         /// <summary>
         /// Locks the rows a decision depends on, then runs the work. A second request that
         /// needs the same rows waits, and then reads what the first one saved. Requests for
-        /// other rows are not held up. Commits only when <paramref name="work"/> returns Ok.
+        /// other rows are not held up. Commits only when <paramref name="work"/> succeeds.
         /// <para>
         /// This has to be ReadCommitted: a stricter level would keep reading the data as it
         /// was before the wait. The work may run again after a dropped connection, so it
@@ -28,7 +28,7 @@ namespace SEAL.NET.Services.Common
                     await db.Database.ExecuteSqlAsync(lockRows);
 
                     var result = await work();
-                    if (result.Outcome == ServiceOutcome.Ok)
+                    if (result.Outcome is ServiceOutcome.Ok or ServiceOutcome.Created)
                         await transaction.CommitAsync();
                     else
                         db.ChangeTracker.Clear();

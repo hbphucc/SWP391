@@ -39,7 +39,7 @@ public sealed class ApiContractTests(PostgresFixture postgres) : IAsyncLifetime
         var visitor = _api.CreateBrowser();
         var (member, _) = await _api.SignInAsync("Member");
 
-        await AssertErrorAsync(await visitor.GetAsync("/api/teams/my-team"), HttpStatusCode.Unauthorized, "Unauthorized");
+        await AssertErrorAsync(await visitor.GetAsync("/api/teams/mine"), HttpStatusCode.Unauthorized, "Unauthorized");
         await AssertErrorAsync(await member.GetAsync("/api/admin/users"), HttpStatusCode.Forbidden, "Forbidden");
         await AssertErrorAsync(await member.GetAsync($"/api/documents/{Guid.NewGuid()}/download"), HttpStatusCode.NotFound, "NotFound");
         await AssertErrorAsync(await member.GetAsync("/api/nowhere"), HttpStatusCode.NotFound, "NotFound");
@@ -48,6 +48,42 @@ public sealed class ApiContractTests(PostgresFixture postgres) : IAsyncLifetime
         var stranger = _api.CreateClient();
         await AssertErrorAsync(
             await stranger.PostAsJsonAsync("/api/auth/login", new { }), HttpStatusCode.Forbidden, "InvalidOrigin");
+    }
+
+    /// <summary>With the addresses and field names the frontend uses.</summary>
+    [Fact]
+    public async Task A_leader_manages_the_team_they_name()
+    {
+        var (leader, leaderId) = await _api.SignInAsync("Member");
+        Team team;
+        ApplicationUser candidate;
+        await using (var db = PostgresFixture.CreateContext(_connectionString))
+        {
+            var competition = new Competition(db);
+            team = competition.AddTeam(memberCount: 4, leader: await db.Users.SingleAsync(u => u.Id == leaderId));
+            candidate = competition.AddUser();
+            await competition.SaveAsync();
+        }
+        var members = team.Members.Where(m => m.UserId != leaderId).ToList();
+        var address = $"/api/teams/{team.TeamId}";
+
+        (await leader.PutAsJsonAsync(address, new { teamName = "Renamed" })).EnsureSuccessStatusCode();
+        (await leader.PostAsJsonAsync($"{address}/invitations", new { studentCodeOrEmail = candidate.Email })).EnsureSuccessStatusCode();
+        (await leader.DeleteAsync($"{address}/members/{members[0].UserId}")).EnsureSuccessStatusCode();
+        await AssertErrorAsync(
+            await leader.PostAsJsonAsync($"{address}/members/{members[1].UserId}/kick-request", new { reason = "Left" }),
+            HttpStatusCode.BadRequest, "BadRequest"); // a pending team removes members itself
+
+        var mine = await leader.GetFromJsonAsync<JsonElement>("/api/teams/mine");
+        var shown = Assert.Single(mine.EnumerateArray());
+        Assert.Equal(("Renamed", 3), (shown.GetProperty("teamName").GetString(), shown.GetProperty("members").GetArrayLength()));
+        Assert.True(shown.GetProperty("category").TryGetProperty("eventId", out _));
+
+        (await leader.GetAsync($"/api/matchmaking/suggestions?teamId={team.TeamId}")).EnsureSuccessStatusCode();
+        (await leader.PutAsJsonAsync($"{address}/transfer-leader",
+            new { newLeaderStudentCodeOrEmail = members[1].User!.Email })).EnsureSuccessStatusCode();
+        (await leader.PostAsync($"{address}/leave", null)).EnsureSuccessStatusCode();
+        Assert.Empty((await leader.GetFromJsonAsync<JsonElement>("/api/teams/mine")).EnumerateArray());
     }
 
     [Fact]

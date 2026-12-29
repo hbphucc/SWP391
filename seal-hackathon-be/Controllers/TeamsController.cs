@@ -33,16 +33,10 @@ namespace SEAL.NET.Controllers
         public async Task<IActionResult> CreateTeam([FromBody] CreateTeamRequest request)
             => this.ToActionResult(await _teamService.CreateTeamAsync(GetCurrentUserId(), request));
 
-        [HttpGet("my-team")]
-        public async Task<IActionResult> GetMyTeam()
-        {
-            var result = await _teamService.GetMyTeamAsync(GetCurrentUserId());
-            if (result.Outcome == ServiceOutcome.NotFound)
-            {
-                return NoContent();
-            }
-            return this.ToActionResult(result);
-        }
+        /// <summary>One team per event. Everything else about a team names it by id.</summary>
+        [HttpGet("mine")]
+        public async Task<IActionResult> GetMyTeams()
+            => this.ToActionResult(await _teamService.GetMyTeamsAsync(GetCurrentUserId()));
 
         [HttpGet("mentoring")]
         [Authorize(Roles = "Mentor")]
@@ -54,35 +48,30 @@ namespace SEAL.NET.Controllers
         public async Task<IActionResult> GetJudgingTeams()
             => this.ToActionResult(await _teamService.GetJudgingTeamsAsync(GetCurrentUserId()));
 
-        [HttpPost("my-team/members")]
+        [HttpPost("{teamId:guid}/invitations")]
         [Authorize(Roles = "Member,TeamLeader")]
-        public async Task<IActionResult> AddMemberToMyTeam([FromBody] AddTeamMemberByStudentCodeRequest request)
-            => this.ToActionResult(await _teamService.AddMemberToMyTeamAsync(GetCurrentUserId(), request));
+        public async Task<IActionResult> InviteMember(Guid teamId, [FromBody] AddTeamMemberByStudentCodeRequest request)
+            => this.ToActionResult(await _teamService.InviteMemberAsync(GetCurrentUserId(), teamId, request));
 
-        [HttpDelete("my-team/members/{studentCode}")]
+        [HttpPost("{teamId:guid}/members/{userId:guid}/kick-request")]
         [Authorize(Roles = "Member,TeamLeader")]
-        public async Task<IActionResult> RemoveMemberFromMyTeam(string studentCode)
-            => this.ToActionResult(await _teamService.RemoveMemberFromMyTeamAsync(GetCurrentUserId(), studentCode));
+        public async Task<IActionResult> CreateKickRequest(Guid teamId, Guid userId, [FromBody] CreateKickRequestRequest request)
+            => this.ToActionResult(await _teamService.CreateKickRequestAsync(GetCurrentUserId(), teamId, userId, request));
 
-        [HttpPost("my-team/members/{userId}/kick-request")]
+        [HttpPost("{teamId:guid}/leave")]
         [Authorize(Roles = "Member,TeamLeader")]
-        public async Task<IActionResult> CreateKickRequest(Guid userId, [FromBody] CreateKickRequestRequest request)
-            => this.ToActionResult(await _teamService.CreateKickRequestAsync(GetCurrentUserId(), userId, request));
+        public async Task<IActionResult> LeaveTeam(Guid teamId)
+            => this.ToActionResult(await _teamService.LeaveTeamAsync(GetCurrentUserId(), teamId));
 
-        [HttpPost("leave")]
+        [HttpPut("{teamId:guid}")]
         [Authorize(Roles = "Member,TeamLeader")]
-        public async Task<IActionResult> LeaveTeam()
-            => this.ToActionResult(await _teamService.LeaveTeamAsync(GetCurrentUserId()));
+        public async Task<IActionResult> UpdateTeam(Guid teamId, [FromBody] UpdateTeamRequest request)
+            => this.ToActionResult(await _teamService.UpdateTeamAsync(GetCurrentUserId(), teamId, request));
 
-        [HttpPut("my-team")]
+        [HttpPut("{teamId:guid}/transfer-leader")]
         [Authorize(Roles = "Member,TeamLeader")]
-        public async Task<IActionResult> UpdateMyTeam([FromBody] UpdateMyTeamRequest request)
-            => this.ToActionResult(await _teamService.UpdateMyTeamAsync(GetCurrentUserId(), request));
-
-        [HttpPut("transfer-leader")]
-        [Authorize(Roles = "Member,TeamLeader")]
-        public async Task<IActionResult> TransferLeader([FromBody] TransferLeaderRequest request)
-            => this.ToActionResult(await _teamService.TransferLeaderAsync(GetCurrentUserId(), request));
+        public async Task<IActionResult> TransferLeader(Guid teamId, [FromBody] TransferLeaderRequest request)
+            => this.ToActionResult(await _teamService.TransferLeaderAsync(GetCurrentUserId(), teamId, request));
 
         [HttpPost("{teamId}/members")]
         [Authorize(Roles = "Member,TeamLeader")]

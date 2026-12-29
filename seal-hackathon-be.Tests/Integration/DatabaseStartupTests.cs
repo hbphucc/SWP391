@@ -85,6 +85,59 @@ public class DatabaseStartupTests(PostgresFixture postgres)
         await AssertFullyMigratedAsync(database);
     }
 
+    [Fact]
+    public async Task Every_change_to_the_model_has_a_migration()
+    {
+        await using var db = postgres.CreateContext();
+
+        Assert.False(db.Database.HasPendingModelChanges());
+    }
+
+    private const string BeforeUniqueIndexes = "20260807150248_SyncMentorAssignmentUniqueIndex";
+
+    /// <summary>A database from before the unique indexes, where one team has submitted twice.</summary>
+    private async Task<(string Database, Submission Old, Submission New)> CreateWithDoubleSubmissionAsync(bool oldIsScored)
+    {
+        var database = await postgres.CreateDatabaseAsync();
+        await using var db = PostgresFixture.CreateContext(database);
+        await db.GetService<IMigrator>().MigrateAsync(BeforeUniqueIndexes);
+
+        var competition = new Competition(db);
+        var round = competition.AddRound();
+        var team = competition.AddTeam();
+        var old = competition.AddSubmission(team, round, DateTime.UtcNow.AddMinutes(-1));
+        var newer = competition.AddSubmission(team, round);
+        if (oldIsScored)
+            competition.AddScore(old, competition.AddJudge(round), competition.AddCriteria(round, 100, 10), 8);
+        await competition.SaveAsync();
+        return (database, old, newer);
+    }
+
+    [Fact]
+    public async Task A_double_submission_nobody_scored_is_reduced_to_the_newest()
+    {
+        var (database, _, newer) = await CreateWithDoubleSubmissionAsync(oldIsScored: false);
+
+        await StartAsync(database);
+
+        await using var db = PostgresFixture.CreateContext(database);
+        Assert.Equal(newer.SubmissionId, (await db.Submissions.SingleAsync()).SubmissionId);
+        db.Add(new Submission { TeamId = newer.TeamId, RoundId = newer.RoundId });
+        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+    }
+
+    [Fact]
+    public async Task A_double_submission_with_a_score_stops_the_start_and_loses_nothing()
+    {
+        var (database, _, _) = await CreateWithDoubleSubmissionAsync(oldIsScored: true);
+
+        var failure = await Assert.ThrowsAnyAsync<Exception>(() => StartAsync(database));
+
+        Assert.Contains("IX_Submissions_TeamId_RoundId", failure.ToString());
+        await using var db = PostgresFixture.CreateContext(database);
+        Assert.Equal((2, 1), (await db.Submissions.CountAsync(), await db.Scores.CountAsync()));
+    }
+
     private static async Task StartAsync(string connectionString)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>

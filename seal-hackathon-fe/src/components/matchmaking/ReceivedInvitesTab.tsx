@@ -1,10 +1,11 @@
 import { Clock } from "lucide-react";
 import { Spin, Empty, Button } from "antd";
 import { getStatusTag } from "./invitationStatusTag";
-import type { TeamData, UserData, InvitationResponse } from "./useMatchmakingData";
+import type { UserData, InvitationResponse } from "./useMatchmakingData";
+import type { TeamDto } from "@/components/team/teamTypes";
 
 interface ReceivedInvitesTabProps {
-  myTeam: TeamData | null;
+  myTeams: TeamDto[];
   currentUser: UserData | null;
   loadingReceived: boolean;
   receivedInvites: InvitationResponse[];
@@ -14,7 +15,7 @@ interface ReceivedInvitesTabProps {
 }
 
 export default function ReceivedInvitesTab({
-  myTeam, currentUser, loadingReceived, receivedInvites, busyAction, onAcceptInvite, onRejectInvite,
+  myTeams, currentUser, loadingReceived, receivedInvites, busyAction, onAcceptInvite, onRejectInvite,
 }: ReceivedInvitesTabProps) {
   if (loadingReceived) {
     return (
@@ -36,7 +37,7 @@ export default function ReceivedInvitesTab({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
       {receivedInvites.map((invite) => {
-        const isJoinRequest = myTeam && myTeam.teamId === invite.teamId && myTeam.leaderId === currentUser?.id;
+        const isJoinRequest = myTeams.some((team) => team.teamId === invite.teamId && team.leaderId === currentUser?.id);
         return (
           <div key={invite.id} className="glass-card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "1.25rem 1.5rem" }}>
             <div>

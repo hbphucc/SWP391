@@ -1,7 +1,8 @@
-import type { TeamData, UserData } from "./useMatchmakingData";
+import type { UserData } from "./useMatchmakingData";
+import type { TeamDto } from "@/components/team/teamTypes";
 
 interface TeamStatusBannerProps {
-  myTeam: TeamData | null;
+  myTeam: TeamDto | null;
   currentUser: UserData | null;
 }
 

@@ -772,9 +772,10 @@ namespace SEAL.NET.Migrations
 
                     b.HasKey("RoundId");
 
-                    b.HasIndex("EventId");
-
                     b.HasIndex("PromptDocumentId");
+
+                    b.HasIndex("EventId", "RoundOrder")
+                        .IsUnique();
 
                     b.ToTable("Rounds");
                 });
@@ -894,7 +895,8 @@ namespace SEAL.NET.Migrations
 
                     b.HasIndex("RoundId");
 
-                    b.HasIndex("TeamId");
+                    b.HasIndex("TeamId", "RoundId")
+                        .IsUnique();
 
                     b.ToTable("Submissions");
                 });

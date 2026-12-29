@@ -233,8 +233,8 @@ export function useAdminEventsData() {
           roundOrder: round.hasSubmissions ? round.roundOrder : roundOrder,
           maxTeamsAdvancing: round.hasSubmissions ? round.maxTeamsAdvancing : maxTeamsAdvancing,
           passThreshold: round.hasSubmissions ? round.passThreshold ?? null : passThreshold,
-          isCalibration: roundEditForm.isCalibration,
-          promptDocumentId: roundEditForm.promptDocumentId || null,
+          isCalibration: round.hasSubmissions ? round.isCalibration ?? false : roundEditForm.isCalibration,
+          promptDocumentId: (round.hasSubmissions ? round.promptDocumentId : roundEditForm.promptDocumentId) || null,
         }),
       });
       message.success("Round updated successfully.");
@@ -251,7 +251,7 @@ export function useAdminEventsData() {
     if (!selectedEvent) return;
     const confirmed = await confirmAsync(
       `Delete "${round.roundName}"?`,
-      "Its submissions, scores, criteria, and judge assignments will also be permanently deleted.",
+      "Its criteria and judge assignments will also be permanently deleted. Teams in it move to the next open round.",
     );
     if (!confirmed) return;
 
@@ -338,7 +338,10 @@ export function useAdminEventsData() {
   };
 
   const handleCompleteEvent = async (id: string) => {
-    if (!await confirmAsync("Complete this event?")) return;
+    if (!await confirmAsync(
+      "Complete this event without results?",
+      "Only possible when no team is still competing. To rank the teams and award prizes, close the final round instead, which also ends the event.",
+    )) return;
     setUpdatingEvent(true);
     try {
       await apiRequest(`/Events/${id}/complete`, { method: "POST" });

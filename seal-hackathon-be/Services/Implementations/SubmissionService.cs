@@ -91,10 +91,8 @@ namespace SEAL.NET.Services.Implementations
             Team? team = null;
             Round? round = null;
             var isUpdate = false;
-            // Shares the round, so teams do not block each other but closing it waits for them.
-            // A submission that arrives while the round is closing waits too, and is then refused.
-            FormattableString lockRound = $"""SELECT 1 FROM "Rounds" WHERE "RoundId" = {request.RoundId} FOR SHARE""";
-            var result = await LockedTransaction.RunAsync(_context, _logger, lockRound, async () =>
+            // The team too, or sending the form twice at once would leave it with two submissions.
+            var result = await LockedTransaction.RunAsync(_context, _logger, EventLock.ToChangeTeam(request.TeamId), async () =>
             {
                 (var outcome, team, round, isUpdate) = await TrySubmitAsync(currentUserId, request);
                 return outcome;
@@ -110,10 +108,6 @@ namespace SEAL.NET.Services.Implementations
         private async Task<(ServiceResult Result, Team? Team, Round? Round, bool IsUpdate)> TrySubmitAsync(
             Guid currentUserId, CreateSubmissionRequest request)
         {
-            // Without this, sending the form twice at once would leave the team with two submissions.
-            await _context.Database.ExecuteSqlAsync(
-                $"""SELECT 1 FROM "Teams" WHERE "TeamId" = {request.TeamId} FOR NO KEY UPDATE""");
-
             var team = await _context.Teams.FirstOrDefaultAsync(t => t.TeamId == request.TeamId);
             if (team == null)
                 return Refused(ServiceResult.NotFound("Team not found."));
@@ -121,13 +115,19 @@ namespace SEAL.NET.Services.Implementations
             if (team.LeaderId != currentUserId)
                 return Refused(ServiceResult.Forbidden());
 
-            var round = await _context.Rounds.FindAsync(request.RoundId);
+            var round = await _context.Rounds
+                .Include(r => r.Event)
+                .FirstOrDefaultAsync(r => r.RoundId == request.RoundId);
             if (round == null)
                 return Refused(ServiceResult.NotFound("Round not found."));
 
             // Before the team's own status: a team eliminated by the closing should learn why.
             if (round.IsCompleted)
                 return Refused(ServiceResult.BadRequest("This round is closed, so it no longer takes submissions."));
+
+            var notOngoing = EventRules.RefuseUnlessOngoing(round.Event.Status);
+            if (notOngoing != null)
+                return Refused(notOngoing);
 
             if (team.Status != TeamStatus.Approved)
                 return Refused(ServiceResult.BadRequest("Only approved teams can submit."));
@@ -138,9 +138,20 @@ namespace SEAL.NET.Services.Implementations
             if (DateTime.UtcNow > round.SubmissionDeadline)
                 return Refused(ServiceResult.BadRequest("Submission deadline has passed."));
 
+            // Waits for a judge who is finalizing this submission, then sees that score.
+            await _context.Database.ExecuteSqlAsync(
+                $"""
+                SELECT 1 FROM "Submissions"
+                WHERE "TeamId" = {request.TeamId} AND "RoundId" = {request.RoundId} FOR NO KEY UPDATE
+                """);
             var submission = await _context.Submissions
                 .FirstOrDefaultAsync(s => s.TeamId == request.TeamId && s.RoundId == request.RoundId);
             var isUpdate = submission != null;
+
+            // Possible when the deadline was moved after scoring began. The score belongs to what the judge saw.
+            if (isUpdate && await _context.Scores.AnyAsync(s => s.IsLocked && s.SubmissionId == submission!.SubmissionId))
+                return Refused(ServiceResult.Conflict(
+                    "SubmissionScored", "A judge has already finalized a score for this project, so it can no longer change."));
 
             if (submission == null)
             {

@@ -537,9 +537,10 @@ public class AdvanceRoundTests(PostgresFixture postgres)
     public async Task Criteria_added_while_a_judge_finalizes_are_never_left_unscored(bool judgeIsFirst)
     {
         await using var db = postgres.CreateContext();
-        var competition = new Competition(db); // not started, so its criteria can still change
+        var competition = new Competition(db);
         var round = competition.AddRound();
-        var criteria = competition.AddCriteria(round, weight: 50, maxScore: 10);
+        // Templates can be added to a running round only while it gives no points.
+        var criteria = competition.AddCriteria(round, weight: judgeIsFirst ? 50 : 0, maxScore: 10);
         var judge = competition.AddJudge(round);
         var submission = competition.AddSubmission(Approved(competition, round), round);
         var template = AddTemplate(db);
@@ -583,27 +584,27 @@ public class AdvanceRoundTests(PostgresFixture postgres)
         competition.AddRound(isCalibration: true); // practice, so it needs no criteria
         await competition.SaveAsync();
 
-        async Task<(bool Success, string Message)> ContinueAsync()
+        async Task<ServiceResult> ContinueAsync()
         {
             await using var own = postgres.CreateContext();
-            var events = new EventService(new EventRepository(own), own);
+            var events = new EventService(new EventRepository(own), own, NullLogger<EventService>.Instance);
             return status == EventStatus.Draft
-                ? await events.PublishEventAsync(competition.Event.EventId, Guid.NewGuid())
-                : await events.StartEventAsync(competition.Event.EventId, Guid.NewGuid());
+                ? await events.PublishEventAsync(competition.Event.EventId)
+                : await events.StartEventAsync(competition.Event.EventId);
         }
 
-        Assert.False((await ContinueAsync()).Success); // nothing would be scored
+        Assert.Equal(ServiceOutcome.BadRequest, (await ContinueAsync()).Outcome); // nothing would be scored
 
         competition.AddCriteria(competition.AddRound(), weight: 100, maxScore: 10);
         var unfinished = competition.AddRound();
         await competition.SaveAsync();
-        var (success, message) = await ContinueAsync();
-        Assert.False(success);
-        Assert.EndsWith($"Missing: {unfinished.RoundName}.", message);
+        var refused = await ContinueAsync();
+        Assert.Equal(ServiceOutcome.BadRequest, refused.Outcome);
+        Assert.EndsWith($"Missing: {unfinished.RoundName}.", ((ApiError)refused.Body!).Message);
 
         competition.AddCriteria(unfinished, weight: 100, maxScore: 10);
         await competition.SaveAsync();
-        Assert.True((await ContinueAsync()).Success);
+        Assert.Equal(ServiceOutcome.Ok, (await ContinueAsync()).Outcome);
     }
 
     [Fact]

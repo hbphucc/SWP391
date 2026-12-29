@@ -7,6 +7,7 @@ interface TeamMembersPanelProps {
   currentUser: CurrentUser;
   canModifyMembers: boolean;
   canKickMembers: boolean;
+  canLeave: boolean;
   showActions: boolean;
   submitting: boolean;
   draftTeamName: string;
@@ -20,7 +21,7 @@ interface TeamMembersPanelProps {
 }
 
 export default function TeamMembersPanel({
-  myTeam, currentUser, canModifyMembers, canKickMembers, showActions, submitting,
+  myTeam, currentUser, canModifyMembers, canKickMembers, canLeave, showActions, submitting,
   draftTeamName, setDraftTeamName, onUpdateTeam,
   newLeaderCodeOrEmail, setNewLeaderCodeOrEmail, onTransferLeader,
   onLeaveTeam, onRemoveMember,
@@ -89,7 +90,7 @@ export default function TeamMembersPanel({
 
         {["Approved", "Active", "Champion"].includes(myTeam.status) && (
           <div style={{ fontSize: "0.85rem", color: "var(--color-text-3)", marginBottom: "1rem", display: "flex", alignItems: "center", gap: "0.4rem" }}>
-            <AlertCircle size={14} style={{ color: "var(--color-warning)" }} /> Approved teams are locked. Adding members is blocked, and kicking requires a reason & Judge approval.
+            <AlertCircle size={14} style={{ color: "var(--color-warning)" }} /> Approved teams take no new members and keep at least 3. Kicking requires a reason & Judge approval, and nobody can leave once the event has started.
           </div>
         )}
 
@@ -133,7 +134,7 @@ export default function TeamMembersPanel({
                             <AlertCircle size={12} /> Pending Judge Approval
                           </span>
                         ) : member.userId === currentUser.id ? (
-                          (!memberIsLeader || myTeam.members.length === 1) && (
+                          canLeave && (!memberIsLeader || myTeam.members.length === 1) && (
                             <button className="btn btn-ghost danger btn-sm btn-kick" onClick={onLeaveTeam} disabled={submitting}>
                               <LogOut size={14} /> Leave
                             </button>

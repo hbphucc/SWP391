@@ -15,14 +15,18 @@ export type TeamDto = {
   category: {
     categoryId: string;
     categoryName: string;
+    eventId?: string;
     eventName?: string;
   };
+  promptDocumentId?: string | null;
+  promptFileName?: string | null;
   eventStatus?: string | null;
   finalRank?: number | null;
   finalPrize?: string | null;
   currentRound: {
     roundId: string;
     roundName: string;
+    submissionDeadline?: string | null;
   } | null;
   members: TeamMember[];
   mentor?: {
@@ -43,6 +47,26 @@ export type TeamDto = {
     email: string;
   } | null;
 };
+
+/**
+ * What the user can do with a team now. The backend decides (docs/BUSINESS_RULES.md);
+ * this only keeps buttons away that it would refuse.
+ */
+export function teamPermissions(team: TeamDto, userId: string | undefined) {
+  const isLeader = team.leaderId === userId;
+  const isOver = team.eventStatus === "Completed" || team.eventStatus === "Cancelled";
+  const isPending = team.status === "Pending" && !isOver;
+  const isCompeting = (team.status === "Approved" || team.status === "Active") && !isOver;
+  const canStillGo = isPending || (team.status === "Rejected" && !isOver);
+
+  return {
+    isLeader,
+    canModifyMembers: isLeader && isPending,
+    // An approved team keeps at least 3 members.
+    canKickMembers: isLeader && (isPending || (isCompeting && team.members.length > 3)),
+    canLeave: canStillGo || (!isLeader && isCompeting && team.eventStatus !== "Ongoing"),
+  };
+}
 
 export type EventDto = {
   eventId: string;
