@@ -73,7 +73,7 @@ On the live demo you can register and use the site as a student. Judge, mentor a
 | Frontend | Next.js 16, React 19, TypeScript, Ant Design, React Query |
 | Backend | ASP.NET Core 8, Entity Framework Core 8, ASP.NET Identity |
 | Database | PostgreSQL |
-| Tests | xUnit with a real PostgreSQL (Testcontainers), Vitest and Testing Library |
+| Tests | xUnit with a real PostgreSQL (Testcontainers), Vitest and Testing Library, Playwright |
 | Hosting | Vercel (frontend), Render (backend), Supabase (database) |
 
 ```mermaid
@@ -162,7 +162,14 @@ cd seal-hackathon-fe
 npm test
 ```
 
-Every pull request runs both, the frontend lint and build, a check for packages with known vulnerabilities, and a scan of the git history for leaked secrets.
+The end-to-end test plays one whole competition in real browsers: an admin creates an event, nine students sign up and form three teams, a judge scores two rounds, and the right team becomes champion. It starts its own backend and database in Docker and takes one to two minutes, partly waiting for registration to close.
+
+```bash
+npx playwright install chromium
+npm run e2e
+```
+
+Every pull request runs all three, the frontend lint and build, a check for packages with known vulnerabilities, and a scan of the git history for leaked secrets.
 
 ## Settings
 

@@ -1,0 +1,27 @@
+# The backend and an empty database for the end-to-end test. Nothing is kept.
+name: seal-e2e
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: ${E2E_SECRET:?}
+    tmpfs: /var/lib/postgresql/data
+    healthcheck:
+      test: pg_isready -h 127.0.0.1 -U postgres
+      interval: 1s
+      retries: 60
+  api:
+    build: ../../seal-hackathon-be
+    depends_on:
+      db: { condition: service_healthy }
+    ports: ["127.0.0.1:5150:8080"]
+    environment:
+      DATABASE_URL: Host=db;Username=postgres;Password=${E2E_SECRET}
+      Jwt__Key: ${E2E_SECRET}
+      Jwt__Issuer: SEAL.API
+      Jwt__Audience: SEAL.API.Users
+      Jwt__ExpireDays: "1"
+      Cors__AllowedOrigins__0: http://localhost:3150
+      AdminBootstrap__Enabled: "true"
+      AdminBootstrap__Email: admin@example.com
+      AdminBootstrap__Password: ${E2E_PASSWORD:?}
