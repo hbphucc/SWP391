@@ -176,13 +176,14 @@ Use environment variables in production, with `__` in place of `:`. Never commit
 | `Google:ClientId` | Google sign-in |
 | `Email:Smtp:*` | Sends password-reset codes and notifications |
 | `AdminBootstrap:*` | Creates the first admin. Turn off afterwards |
-| `Metrics:Token` | Turns on `/metrics` for Prometheus |
+| `Metrics:Token` | Turns on `/metrics` for the [dashboard and alerts](docs/OPERATIONS.md) |
 | `DemoData:*` | Adds the sample data |
 
 ## Project layout
 
 ```
 seal-hackathon-fe/         Next.js frontend
+monitoring/                Dashboard, alerts and uptime check
 seal-hackathon-be/         ASP.NET Core API
   Controllers/             HTTP endpoints
   Services/                Business rules
