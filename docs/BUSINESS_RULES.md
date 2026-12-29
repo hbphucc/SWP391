@@ -25,7 +25,7 @@ Closing the final round is what ends an event, because it ranks the teams and aw
 | Change rounds | Yes | Yes | See below | No |
 | Change a team | – | Yes | See below | No |
 
-¹ The start stays once there are submissions, and the registration deadline once the event has started.
+¹ The start and the registration deadline stay once the event is running, so registration cannot open again. The registration deadline also stays once the start has passed, and the start once there are submissions.
 
 Refusals carry `EventNotStarted`, `EventEnded` or `EventCancelled`.
 
@@ -73,7 +73,7 @@ A team needs 3 to 5 members to be approved.
 
 ⁴ Until the event is over. Teams can be created, and people added, invited or asked to join, only while registration is open. An invitation sent in time can still be accepted after that.
 
-An invitation is answered by the person invited. A request to join is answered by whoever leads the team at that moment, also after the leader has changed. There is one open invitation or request per person and team. However someone gets into a team (accepting, being added, creating one), their other open invitations and requests in that event are closed, so an old one cannot bring them back after they are removed.
+An invitation is answered by the person invited. A request to join is answered by whoever leads the team at that moment, also after the leader has changed. There is one open invitation or request per person and team. However someone gets into a team (accepting, being added, creating one), their other open invitations and requests in that event are closed, so an old one cannot bring them back after they are removed. That also holds when another team writes to them at the same moment.
 
 Two teams of a track cannot have the same name. Capital letters and spaces around the name do not make it different.
 
