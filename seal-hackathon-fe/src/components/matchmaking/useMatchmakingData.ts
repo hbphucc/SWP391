@@ -89,7 +89,8 @@ export function useMatchmakingData() {
     queryFn: () =>
       debouncedSearch || debouncedSkill
         ? apiRequest<FreeAgentOrSuggestion[]>(
-            `/users/free-agents?search=${encodeURIComponent(debouncedSearch)}&role=${encodeURIComponent(debouncedSkill)}`,
+            // With the track, people whose only team is in another event count as free, as in the suggestions.
+            `/users/free-agents?categoryId=${myTeam?.category.categoryId}&search=${encodeURIComponent(debouncedSearch)}&role=${encodeURIComponent(debouncedSkill)}`,
           )
         : apiRequest<FreeAgentOrSuggestion[]>(`/matchmaking/suggestions?teamId=${myTeam?.teamId}`),
     enabled: activeTab === "suggestions" && !!myTeam,

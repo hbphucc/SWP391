@@ -131,6 +131,19 @@ test("An invitation comes from the chosen team, and a finished team invites nobo
     expect(api.sent("POST /teams/invitations")[0]?.body).toMatchObject({ teamId: "two", inviteeUserId: "u9" }));
 });
 
+test("The people search asks who is free in the event of the chosen team", async () => {
+  const api = openPage(<MatchmakingView />, [team("one", "Published"), team("two", "Published")], {
+    "GET /matchmaking/suggestions": { body: [] },
+    "GET /users/free-agents": { body: [] },
+  });
+
+  await choose("two");
+  await userEvent.type(await screen.findByPlaceholderText(/Search by skill or name/), "Lan");
+  const last = () => new URL(api.sent("GET /users/free-agents").at(-1)!.url, "http://x").searchParams;
+  await waitFor(() => expect(api.sent("GET /users/free-agents").length).toBeGreaterThan(0));
+  await waitFor(() => expect([last().get("categoryId"), last().get("search")]).toEqual(["c-two", "Lan"]));
+});
+
 const four = [member("me"), member("a"), member("b"), member("c")];
 test.each([
   // status, event, user, members → can change the team, can kick, can leave
