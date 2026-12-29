@@ -29,6 +29,24 @@ tests:
         exp_alerts:
           - exp_annotations: { summary: "More than 5% of requests fail." }
 
+  - name: Health checks do not hide failing requests, and are not visitors
+    interval: 15s
+    input_series:
+      - series: http_request_duration_seconds_count{code="200", endpoint="api/events"}
+        values: "0x40 0+92x40"
+      - series: http_request_duration_seconds_count{code="500", endpoint="api/events"}
+        values: "0x40 0+8x40"
+      - series: http_request_duration_seconds_count{code="200", endpoint="/health"}
+        values: "0+100x80"
+      - series: http_request_duration_seconds_count{code="503", endpoint="/health"}
+        values: "0+20x40 800x40"
+    alert_rule_test:
+      - { eval_time: 9m, alertname: ManyErrors }
+      - eval_time: 19m
+        alertname: ManyErrors
+        exp_alerts:
+          - exp_annotations: { summary: "More than 5% of requests fail." }
+
   - name: One failure in a quiet night is not, nor are many refusals
     interval: 15s
     input_series:

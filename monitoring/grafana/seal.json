@@ -103,7 +103,9 @@
               "__name__": true,
               "alertstate": true,
               "group": true,
-              "job": true
+              "job": true,
+              "instance": true,
+              "pool_name": true
             }
           }
         }
@@ -193,12 +195,12 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(rate(http_request_duration_seconds_count{code=~\"5..\"}[$__rate_interval])) or vector(0)",
+          "expr": "sum(rate(http_request_duration_seconds_count{code=~\"5..\",endpoint!~\"/health|/metrics\"}[$__rate_interval])) or vector(0)",
           "legendFormat": "5xx"
         },
         {
           "refId": "B",
-          "expr": "sum(rate(http_request_duration_seconds_count{code=~\"4..\"}[$__rate_interval])) or vector(0)",
+          "expr": "sum(rate(http_request_duration_seconds_count{code=~\"4..\",endpoint!~\"/health|/metrics\"}[$__rate_interval])) or vector(0)",
           "legendFormat": "4xx"
         }
       ],
@@ -295,7 +297,7 @@
         },
         {
           "refId": "C",
-          "expr": "sum(npgsql_db_client_connections_pending_requests)",
+          "expr": "sum(npgsql_db_client_connections_pending_requests) or vector(0)",
           "legendFormat": "waiting"
         }
       ],

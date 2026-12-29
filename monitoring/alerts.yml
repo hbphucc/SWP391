@@ -10,9 +10,9 @@ groups:
       # At least one error in twenty, and enough of them that it is not one unlucky visitor.
       - alert: ManyErrors
         expr: |
-          sum(rate(http_request_duration_seconds_count{code=~"5.."}[5m]))
-            / sum(rate(http_request_duration_seconds_count[5m])) > 0.05
-          and sum(increase(http_request_duration_seconds_count{code=~"5.."}[5m])) > 5
+          sum(rate(http_request_duration_seconds_count{code=~"5..", endpoint!~"/health|/metrics"}[5m]))
+            / sum(rate(http_request_duration_seconds_count{endpoint!~"/health|/metrics"}[5m])) > 0.05
+          and sum(increase(http_request_duration_seconds_count{code=~"5..", endpoint!~"/health|/metrics"}[5m])) > 5
         for: 2m
         annotations:
           summary: More than 5% of requests fail.
