@@ -62,8 +62,9 @@ export default function AdminTeamsPage() {
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
   const teamsQuery = useQuery({
-    queryKey: ["admin-teams"],
-    queryFn: () => apiRequest<AdminTeam[]>("/admin/teams"),
+    queryKey: ["admin-teams", selectedEventId],
+    queryFn: () => apiRequest<AdminTeam[]>(`/admin/teams?eventId=${selectedEventId}`),
+    enabled: !!selectedEventId,
   });
   const eventsQuery = useQuery({
     queryKey: ["events"],
@@ -88,7 +89,11 @@ export default function AdminTeamsPage() {
   const loadError = teamsQuery.error ?? eventsQuery.error ?? assignmentsQuery.error ?? mentorAssignmentsQuery.error;
 
   const loadTeams = () =>
-    Promise.all([teamsQuery.refetch(), eventsQuery.refetch(), assignmentsQuery.refetch(), mentorAssignmentsQuery.refetch()]);
+    Promise.all([
+      eventsQuery.refetch(),
+      assignmentsQuery.refetch(),
+      ...(selectedEventId ? [teamsQuery.refetch(), mentorAssignmentsQuery.refetch()] : []),
+    ]);
 
   // Reset the event selection if the chosen event disappears from the list.
   useEffect(() => {

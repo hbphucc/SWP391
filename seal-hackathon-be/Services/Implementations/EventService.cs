@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using SEAL.NET.Data;
 using SEAL.NET.DTOs.Category;
@@ -75,25 +76,25 @@ namespace SEAL.NET.Services.Implementations
             }
         }
 
-        public async Task<List<EventResponseDto>> GetAllEventsAsync(bool includeNonPublic)
-        {
-            var events = await _eventRepository.GetEventsWithDetailsAsync();
-            // Anonymous / non-Admin callers must not see Draft or Cancelled events.
-            // Admins (and other privileged roles via the controller) get everything.
-            if (!includeNonPublic)
-                events = events.Where(e => e.Status != EventStatus.Draft && e.Status != EventStatus.Cancelled).ToList();
-            return events.Select(MapToDto).ToList();
-        }
+        // Anonymous / non-Admin callers must not see Draft or Cancelled events.
+        // Admins (and other privileged roles via the controller) get everything.
+        private IQueryable<Event> VisibleEvents(bool includeNonPublic) =>
+            _context.Events.Where(e => includeNonPublic ||
+                (e.Status != EventStatus.Draft && e.Status != EventStatus.Cancelled));
 
+        public Task<List<EventResponseDto>> GetAllEventsAsync(bool includeNonPublic) =>
+            VisibleEvents(includeNonPublic)
+                .OrderByDescending(e => e.CreatedAt)
+                .Select(ToDto)
+                .AsSplitQuery()
+                .ToListAsync();
 
-        public async Task<EventResponseDto?> GetEventByIdAsync(Guid id, bool includeNonPublic)
-        {
-            var eventItem = await _eventRepository.GetEventDetailAsync(id);
-            if (eventItem == null) return null;
-            if (!includeNonPublic && (eventItem.Status == EventStatus.Draft || eventItem.Status == EventStatus.Cancelled))
-                return null;
-            return MapToDto(eventItem);
-        }
+        public Task<EventResponseDto?> GetEventByIdAsync(Guid id, bool includeNonPublic) =>
+            VisibleEvents(includeNonPublic)
+                .Where(e => e.EventId == id)
+                .Select(ToDto)
+                .AsSplitQuery()
+                .FirstOrDefaultAsync();
 
         public async Task<(bool Success, string Message, Guid? Id)> CreateEventAsync(CreateEventRequest request)
         {
@@ -238,7 +239,7 @@ namespace SEAL.NET.Services.Implementations
             if (hasSubmissions && request.StartDate != eventItem.StartDate)
                 return ServiceResult.BadRequest("The start time cannot be changed after a submission has been made. Only the end time can be updated.");
 
-            var hasRegisteredTeams = eventItem.Categories.Any(c => c.Teams.Any());
+            var hasRegisteredTeams = await _context.Teams.AnyAsync(t => t.Category.EventId == id);
             if (hasRegisteredTeams &&
                 request.RegistrationEndDate != eventItem.RegistrationEndDate &&
                 request.RegistrationEndDate < DateTime.UtcNow)
@@ -277,7 +278,7 @@ namespace SEAL.NET.Services.Implementations
             }
 
             // GetEventDetailAsync returns a tracked entity. Calling Update here would
-            // mark the entire loaded Event -> Categories -> Teams/Rounds graph as
+            // mark the entire loaded Event -> Categories/Rounds graph as
             // modified, which can make populated events fail while empty events work.
             // Changing the scalar properties above is enough for EF change tracking.
             await _eventRepository.SaveChangesAsync();
@@ -450,45 +451,46 @@ namespace SEAL.NET.Services.Implementations
             return mentorEvents.Union(judgeEvents).Distinct().ToList();
         }
 
-        private static EventResponseDto MapToDto(Event e)
+        /// <summary>
+        /// The database does the counting. Every visitor opens this list, and loading all
+        /// teams and submissions of all events to count them made it slower with each event.
+        /// </summary>
+        private static readonly Expression<Func<Event, EventResponseDto>> ToDto = e => new EventResponseDto
         {
-            return new EventResponseDto
+            EventId = e.EventId,
+            EventName = e.EventName,
+            Description = e.Description,
+            RegistrationStartDate = e.RegistrationStartDate,
+            RegistrationEndDate = e.RegistrationEndDate,
+            StartDate = e.StartDate,
+            EndDate = e.EndDate,
+            Status = e.Status.ToString(),
+            PosterUrl = e.PosterUrl,
+            WinnerImageUrl = e.WinnerImageUrl,
+            HasSubmissions = e.Rounds.Any(r => r.Submissions.Any()),
+            Categories = e.Categories.Select(c => new CategoryDto
             {
-                EventId = e.EventId,
-                EventName = e.EventName,
-                Description = e.Description,
-                RegistrationStartDate = e.RegistrationStartDate,
-                RegistrationEndDate = e.RegistrationEndDate,
-                StartDate = e.StartDate,
-                EndDate = e.EndDate,
-                Status = e.Status.ToString(),
-                PosterUrl = e.PosterUrl,
-                WinnerImageUrl = e.WinnerImageUrl,
-                HasSubmissions = e.Rounds.Any(r => r.Submissions.Any()),
-                Categories = e.Categories.Select(c => new CategoryDto
+                CategoryId = c.CategoryId,
+                CategoryName = c.CategoryName,
+                Description = c.Description,
+                TeamCount = c.Teams.Count
+            }).ToList(),
+            Rounds = e.Rounds
+                .OrderBy(r => r.RoundOrder)
+                .Select(r => new RoundDto
                 {
-                    CategoryId = c.CategoryId,
-                    CategoryName = c.CategoryName,
-                    Description = c.Description,
-                    TeamCount = c.Teams.Count
-                }).ToList(),
-                Rounds = e.Rounds
-                    .OrderBy(r => r.RoundOrder)
-                    .Select(r => new RoundDto
-                    {
-                        RoundId = r.RoundId,
-                        RoundName = r.RoundName,
-                        RoundOrder = r.RoundOrder,
-                        MaxTeamsAdvancing = r.MaxTeamsAdvancing,
-                        SubmissionDeadline = r.SubmissionDeadline,
-                        HasSubmissions = r.Submissions.Any(),
-                        PassThreshold = r.PassThreshold,
-                        IsCalibration = r.IsCalibration,
-                        IsCompleted = r.IsCompleted,
-                        PromptDocumentId = r.PromptDocumentId,
-                        PromptFileName = r.PromptDocument?.FileName
-                    }).ToList()
-            };
-        }
+                    RoundId = r.RoundId,
+                    RoundName = r.RoundName,
+                    RoundOrder = r.RoundOrder,
+                    MaxTeamsAdvancing = r.MaxTeamsAdvancing,
+                    SubmissionDeadline = r.SubmissionDeadline,
+                    HasSubmissions = r.Submissions.Any(),
+                    PassThreshold = r.PassThreshold,
+                    IsCalibration = r.IsCalibration,
+                    IsCompleted = r.IsCompleted,
+                    PromptDocumentId = r.PromptDocumentId,
+                    PromptFileName = r.PromptDocument == null ? null : r.PromptDocument.FileName
+                }).ToList()
+        };
     }
 }

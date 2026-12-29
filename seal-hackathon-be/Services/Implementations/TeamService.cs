@@ -375,7 +375,8 @@ namespace SEAL.NET.Services.Implementations
 
         /// <summary>
         /// Every team the user is in, one per event. Running events come first, then the ones
-        /// still to start, then the past ones.
+        /// still to start, then the past ones. An open team page asks for this every three
+        /// seconds, so the few teammates come in the same query instead of one of their own.
         /// </summary>
         public async Task<ServiceResult> GetMyTeamsAsync(Guid userId)
         {
@@ -390,12 +391,14 @@ namespace SEAL.NET.Services.Implementations
                     : t.Category.Event.Status == EventStatus.Published ? 1 : 2)
                 .ThenByDescending(t => t.Category.Event.StartDate)
                 .ThenBy(t => t.TeamId)
-                .AsSplitQuery()
                 .ToListAsync();
 
             var teamIds = teams.Select(t => t.TeamId).ToList();
             var categoryIds = teams.Select(t => t.CategoryId).ToList();
-            var promptIds = teams.Select(t => t.CurrentRound?.PromptDocumentId).ToList();
+            var promptIds = teams
+                .Where(t => t.CurrentRound?.PromptDocumentId != null)
+                .Select(t => t.CurrentRound!.PromptDocumentId!.Value)
+                .ToList();
 
             var mentors = await _context.MentorAssignments.AsNoTracking()
                 .Include(ma => ma.Mentor)
@@ -408,9 +411,11 @@ namespace SEAL.NET.Services.Implementations
                 .Where(ja => categoryIds.Contains(ja.CategoryId))
                 .ToListAsync();
             // Names only: a prompt file can be large, and this list is read often.
-            var promptNames = await _context.Documents
-                .Where(d => promptIds.Contains(d.DocumentId))
-                .ToDictionaryAsync(d => d.DocumentId, d => d.FileName);
+            var promptNames = promptIds.Count == 0
+                ? []
+                : await _context.Documents
+                    .Where(d => promptIds.Contains(d.DocumentId))
+                    .ToDictionaryAsync(d => d.DocumentId, d => d.FileName);
 
             return ServiceResult.Ok(teams.Select(team =>
             {
@@ -1184,42 +1189,25 @@ namespace SEAL.NET.Services.Implementations
         public async Task<ServiceResult> GetRecruitingTeamsAsync(Guid currentUserId)
         {
             var teams = await _context.Teams
-                .Where(t => t.Status == TeamStatus.Pending)
-                .Include(t => t.Category)
-                .Include(t => t.Members)
-                    .ThenInclude(tm => tm.User)
-                .ToListAsync();
-
-            var pendingRequests = await _context.TeamInvitations
-                .Where(ti => ti.InviterUserId == currentUserId && ti.JoiningUserId == currentUserId && ti.Status == InvitationStatus.Pending)
-                .Select(ti => ti.TeamId)
-                .ToListAsync();
-
-            var dtoList = new List<RecruitingTeamDto>();
-
-            foreach (var team in teams)
-            {
-                if (team.Members.Count >= 5)
-                    continue;
-
-                if (team.Members.Any(m => m.UserId == currentUserId))
-                    continue;
-
-                var leader = team.Members.FirstOrDefault(m => m.UserId == team.LeaderId)?.User;
-
-                dtoList.Add(new RecruitingTeamDto
+                .Where(t => t.Status == TeamStatus.Pending &&
+                            t.Members.Count < EventRules.MaxTeamSize &&
+                            !t.Members.Any(m => m.UserId == currentUserId))
+                .Select(t => new RecruitingTeamDto
                 {
-                    TeamId = team.TeamId,
-                    TeamName = team.TeamName,
-                    CategoryName = team.Category?.CategoryName ?? string.Empty,
-                    LeaderName = leader?.FullName ?? "Unknown",
-                    MemberCount = team.Members.Count,
-                    Members = team.Members.Select(m => m.User!.FullName).ToList(),
-                    HasPendingRequest = pendingRequests.Contains(team.TeamId)
-                });
-            }
+                    TeamId = t.TeamId,
+                    TeamName = t.TeamName,
+                    CategoryName = t.Category.CategoryName,
+                    LeaderName = t.Members
+                        .Where(m => m.UserId == t.LeaderId).Select(m => m.User.FullName).FirstOrDefault() ?? "Unknown",
+                    MemberCount = t.Members.Count,
+                    Members = t.Members.Select(m => m.User.FullName).ToList(),
+                    HasPendingRequest = _context.TeamInvitations.Any(ti =>
+                        ti.TeamId == t.TeamId && ti.InviterUserId == currentUserId &&
+                        ti.JoiningUserId == currentUserId && ti.Status == InvitationStatus.Pending)
+                })
+                .ToListAsync();
 
-            return ServiceResult.Ok(dtoList);
+            return ServiceResult.Ok(teams);
         }
 
         public async Task<ServiceResult> RequestToJoinTeamAsync(Guid currentUserId, Guid teamId)

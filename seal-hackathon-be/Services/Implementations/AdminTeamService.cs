@@ -27,13 +27,11 @@ namespace SEAL.NET.Services.Implementations
             _logger = logger;
         }
 
-        public async Task<ServiceResult> GetTeamsAsync()
+        public async Task<ServiceResult> GetTeamsAsync(Guid? eventId, TeamStatus? status)
         {
             var teams = await _context.Teams
-                .Include(t => t.Category)
-                .Include(t => t.CurrentRound)
-                .Include(t => t.Members)
-                    .ThenInclude(m => m.User)
+                .Where(t => (eventId == null || t.Category.EventId == eventId) &&
+                            (status == null || t.Status == status))
                 .OrderByDescending(t => t.CreatedAt)
                 .Select(t => new
                 {

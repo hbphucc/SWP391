@@ -39,7 +39,7 @@ export default function AdminDashboardPage() {
   });
   const teamsQuery = useQuery({
     queryKey: ["admin-overview-teams"],
-    queryFn: () => apiRequest<AdminTeam[]>("/admin/teams"),
+    queryFn: () => apiRequest<AdminTeam[]>("/admin/teams?status=Pending"),
   });
   const eventsQuery = useQuery({
     queryKey: ["admin-overview-events"],
