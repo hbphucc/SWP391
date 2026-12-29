@@ -46,3 +46,29 @@ jobs:
       - run: npm test
       # `next build` also type-checks the project.
       - run: npm run build
+
+  e2e:
+    name: End to end (one whole competition)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: seal-hackathon-fe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: seal-hackathon-fe/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
+      # Screens, requests and the backend's log. Its accounts and secrets are made up for
+      # each run and gone with it.
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() }}
+        with:
+          name: e2e
+          path: seal-hackathon-fe/test-results
+          retention-days: 7
