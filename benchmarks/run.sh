@@ -13,7 +13,8 @@ BENCH_SECRET=$(openssl rand -hex 24)
 BENCH_PASSWORD="Aa1!$(openssl rand -hex 12)"
 export BENCH_BACKEND BENCH_SECRET BENCH_PASSWORD
 
-compose() { docker compose --progress quiet --file compose.yml "$@"; }
+# Named here, because COMPOSE_PROJECT_NAME would win over the file, and stop would remove that project.
+compose() { docker compose --project-name seal-benchmark --progress quiet --file compose.yml "$@"; }
 sql() { compose exec -T db psql --quiet --username seal --dbname seal "$@"; }
 load() { compose run --rm --no-deps -T "$@" k6 run --quiet /load.js; }
 stop() { compose --profile load down --volumes --remove-orphans --rmi local; }
