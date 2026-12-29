@@ -15,8 +15,8 @@ import EventDetailModal from "./EventDetailModal";
 
 export default function LandingPage() {
   // Server state via react-query: cached (staleTime 1m in QueryProvider), deduped,
-  // and shared across screens keyed by ["events"]. On error `data` stays the [] default.
-  const { data: events = [], isLoading: loading } = useQuery({
+  // and shared across screens keyed by ["events"].
+  const { data: events = [], isLoading: loading, isError, refetch, isFetching } = useQuery({
     queryKey: ["events"],
     queryFn: () => apiRequest<EventDto[]>("/Events"),
   });
@@ -29,7 +29,15 @@ export default function LandingPage() {
 
       <main className={styles.main}>
         <AboutSection />
-        <FeaturedEventsSection events={events} loading={loading} onSelect={setSelectedEvent} />
+        <FeaturedEventsSection
+          events={events}
+          loading={loading}
+          // An earlier list stays useful when only refreshing it failed.
+          failed={isError && events.length === 0}
+          retrying={isFetching}
+          onRetry={() => refetch()}
+          onSelect={setSelectedEvent}
+        />
         <LandingStorySections />
       </main>
 

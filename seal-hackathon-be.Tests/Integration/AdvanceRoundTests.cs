@@ -54,8 +54,8 @@ public class AdvanceRoundTests(PostgresFixture postgres)
         ApplicationDbContext db, Round round)
     {
         var notifications = new FakeNotificationService();
-        var service = new RoundService(db, notifications, NullLogger<RoundService>.Instance);
-        return (await service.AdvanceRoundAsync(round.RoundId), notifications);
+        var service = new RoundService(db, notifications, new FakeAuditLogService(), NullLogger<RoundService>.Instance);
+        return (await service.AdvanceRoundAsync(null, round.RoundId), notifications);
     }
 
     private static Task<ServiceResult> SubmitProjectAsync(
@@ -141,6 +141,7 @@ public class AdvanceRoundTests(PostgresFixture postgres)
         await using var db = postgres.CreateContext();
         var competition = new Competition(db);
         var first = competition.AddRound();
+        first.IsCompleted = true;
         var final = competition.AddRound();
         var firstCriteria = competition.AddCriteria(first, weight: 100, maxScore: 10);
         var finalCriteria = competition.AddCriteria(final, weight: 100, maxScore: 10);
@@ -251,7 +252,7 @@ public class AdvanceRoundTests(PostgresFixture postgres)
                 own, new FakeNotificationService(), new FakeAuditLogService(), NullLogger<ScoreService>.Instance)
             .SaveEvaluationAsync(second.Id, new SaveEvaluationRequest
             {
-                SubmissionId = chaser.Submissions.Single().SubmissionId, Finalize = true,
+                SubmissionId = chaser.Submissions.Single().SubmissionId, SubmissionRevision = 1, Finalize = true,
                 Scores = [new SaveCriterionScoreDto { CriteriaId = criteria.CriteriaId, ScoreValue = 10 }]
             }, isAdmin: false);
         async Task<ServiceResult> Close(ApplicationDbContext own) => (await AdvanceAsync(own, round)).Result;
@@ -272,8 +273,7 @@ public class AdvanceRoundTests(PostgresFixture postgres)
     {
         await using var db = postgres.CreateContext();
         var competition = new Competition(db);
-        var round = competition.AddRound();
-        round.SubmissionDeadline = DateTime.UtcNow.AddDays(1);
+        var round = competition.AddRound(); // without a deadline, a team can submit until the round closes
         competition.AddRound();
         var criteria = competition.AddCriteria(round, weight: 100, maxScore: 10);
         Scored(competition, round, criteria, competition.AddJudge(round), 8, minutesBeforeDeadline: 5);
@@ -307,8 +307,7 @@ public class AdvanceRoundTests(PostgresFixture postgres)
     {
         await using var db = postgres.CreateContext();
         var competition = new Competition(db);
-        var round = competition.AddRound();
-        round.SubmissionDeadline = DateTime.UtcNow.AddDays(1);
+        var round = competition.AddRound(); // without a deadline, a team can submit until the round closes
         competition.AddRound();
         var criteria = competition.AddCriteria(round, weight: 100, maxScore: 10);
         var team = Scored(competition, round, criteria, competition.AddJudge(round), 8, minutesBeforeDeadline: 5);
@@ -537,9 +536,10 @@ public class AdvanceRoundTests(PostgresFixture postgres)
     public async Task Criteria_added_while_a_judge_finalizes_are_never_left_unscored(bool judgeIsFirst)
     {
         await using var db = postgres.CreateContext();
-        var competition = new Competition(db); // not started, so its criteria can still change
+        var competition = new Competition(db);
         var round = competition.AddRound();
-        var criteria = competition.AddCriteria(round, weight: 50, maxScore: 10);
+        // Templates can be added to a running round only while it gives no points.
+        var criteria = competition.AddCriteria(round, weight: judgeIsFirst ? 50 : 0, maxScore: 10);
         var judge = competition.AddJudge(round);
         var submission = competition.AddSubmission(Approved(competition, round), round);
         var template = AddTemplate(db);
@@ -549,7 +549,7 @@ public class AdvanceRoundTests(PostgresFixture postgres)
                 own, new FakeNotificationService(), new FakeAuditLogService(), NullLogger<ScoreService>.Instance)
             .SaveEvaluationAsync(judge.Id, new SaveEvaluationRequest
             {
-                SubmissionId = submission.SubmissionId, Finalize = true,
+                SubmissionId = submission.SubmissionId, SubmissionRevision = 1, Finalize = true,
                 Scores = [new SaveCriterionScoreDto { CriteriaId = criteria.CriteriaId, ScoreValue = 7 }]
             }, isAdmin: false);
         Task<ServiceResult> Apply(ApplicationDbContext own) => ApplyAsync(own, round, template);
@@ -583,27 +583,28 @@ public class AdvanceRoundTests(PostgresFixture postgres)
         competition.AddRound(isCalibration: true); // practice, so it needs no criteria
         await competition.SaveAsync();
 
-        async Task<(bool Success, string Message)> ContinueAsync()
+        async Task<ServiceResult> ContinueAsync()
         {
             await using var own = postgres.CreateContext();
-            var events = new EventService(new EventRepository(own), own);
+            var events = new EventService(
+                new EventRepository(own), own, new FakeAuditLogService(), NullLogger<EventService>.Instance);
             return status == EventStatus.Draft
-                ? await events.PublishEventAsync(competition.Event.EventId, Guid.NewGuid())
-                : await events.StartEventAsync(competition.Event.EventId, Guid.NewGuid());
+                ? await events.PublishEventAsync(null, competition.Event.EventId)
+                : await events.StartEventAsync(null, competition.Event.EventId);
         }
 
-        Assert.False((await ContinueAsync()).Success); // nothing would be scored
+        Assert.Equal(ServiceOutcome.BadRequest, (await ContinueAsync()).Outcome); // nothing would be scored
 
         competition.AddCriteria(competition.AddRound(), weight: 100, maxScore: 10);
         var unfinished = competition.AddRound();
         await competition.SaveAsync();
-        var (success, message) = await ContinueAsync();
-        Assert.False(success);
-        Assert.EndsWith($"Missing: {unfinished.RoundName}.", message);
+        var refused = await ContinueAsync();
+        Assert.Equal(ServiceOutcome.BadRequest, refused.Outcome);
+        Assert.EndsWith($"Missing: {unfinished.RoundName}.", ((ApiError)refused.Body!).Message);
 
         competition.AddCriteria(unfinished, weight: 100, maxScore: 10);
         await competition.SaveAsync();
-        Assert.True((await ContinueAsync()).Success);
+        Assert.Equal(ServiceOutcome.Ok, (await ContinueAsync()).Outcome);
     }
 
     [Fact]
@@ -618,8 +619,9 @@ public class AdvanceRoundTests(PostgresFixture postgres)
         await competition.SaveAsync();
 
         await using var request = postgres.CreateContext();
-        var result = await new RoundService(request, new BrokenNotificationService(), NullLogger<RoundService>.Instance)
-            .AdvanceRoundAsync(round.RoundId);
+        var result = await new RoundService(
+                request, new BrokenNotificationService(), new FakeAuditLogService(), NullLogger<RoundService>.Instance)
+            .AdvanceRoundAsync(null, round.RoundId);
 
         Assert.Equal(ServiceOutcome.Ok, result.Outcome);
         Assert.Equal(next.RoundId, (await StoredAsync(team)).CurrentRoundId);
@@ -648,7 +650,7 @@ public class AdvanceRoundTests(PostgresFixture postgres)
     {
         await using var db = postgres.CreateContext();
         var competition = new Competition(db);
-        var round = competition.AddRound();
+        var round = competition.AddRound(isCalibration: true); // the only kind that closes before its deadline
         round.SubmissionDeadline = DateTime.UtcNow.AddDays(1);
         competition.Event.Status = EventStatus.Ongoing;
         competition.AddRound();

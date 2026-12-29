@@ -75,7 +75,7 @@ export default function EventSelectorPanel({
                 Cancel
               </button>
             )}
-            <button className="btn btn-secondary btn-sm" onClick={onBeginEditTime} disabled={updatingEvent || deletingEvent}>
+            <button className="btn btn-secondary btn-sm" onClick={onBeginEditTime} disabled={updatingEvent || deletingEvent || selectedEvent.status === "Completed" || selectedEvent.status === "Cancelled"}>
               <Pencil size={14} /> Edit Time
             </button>
             <button className="btn btn-danger btn-sm" onClick={onDeleteEvent} disabled={updatingEvent || deletingEvent}>

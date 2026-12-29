@@ -15,7 +15,7 @@ namespace SEAL.NET.Models.Entities
         public ApplicationUser User { get; set; } = null!;
 
         public string Reason { get; set; } = string.Empty;
-        public string Status { get; set; } = "Pending"; // Pending, Approved, Rejected
+        public string Status { get; set; } = "Pending"; // Pending, Approved, Rejected, Cancelled
 
         public DateTime RequestedAt { get; set; } = DateTime.UtcNow;
     }

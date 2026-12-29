@@ -159,6 +159,17 @@
   margin-bottom: 1rem;
 }
 
+.changedNotice {
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  color: #f59e0b;
+  font-size: 0.8rem;
+}
+
+.changedNotice span {
+  flex: 1;
+}
+
 .noCriteriaState {
   display: flex;
   flex-direction: column;

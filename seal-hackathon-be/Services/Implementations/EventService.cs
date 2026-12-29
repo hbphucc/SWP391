@@ -15,13 +15,21 @@ namespace SEAL.NET.Services.Implementations
     {
         private readonly IEventRepository _eventRepository;
         private readonly ApplicationDbContext _context;
+        private readonly IAuditLogService _auditLogService;
+        private readonly ILogger<EventService> _logger;
 
         // The repository and this context resolve to the same scoped DbContext, so
         // attaching track-categories here and saving via the repository is atomic.
-        public EventService(IEventRepository eventRepository, ApplicationDbContext context)
+        public EventService(
+            IEventRepository eventRepository,
+            ApplicationDbContext context,
+            IAuditLogService auditLogService,
+            ILogger<EventService> logger)
         {
             _eventRepository = eventRepository;
             _context = context;
+            _auditLogService = auditLogService;
+            _logger = logger;
         }
 
         private static bool HasValidDateChain(
@@ -192,10 +200,26 @@ namespace SEAL.NET.Services.Implementations
             return (true, "Created successfully.", newEvent.EventId);
         }
 
-        public async Task<(bool Success, string Message)> UpdateEventAsync(Guid id, UpdateEventRequest request)
+        public Task<ServiceResult> UpdateEventAsync(Guid? actorUserId, Guid id, UpdateEventRequest request) =>
+            ChangeEventAsync(
+                id, eventItem => TryUpdateEventAsync(eventItem, request),
+                actorUserId, "update_event", $"Updated event {request.EventName}.");
+
+        private async Task<ServiceResult> TryUpdateEventAsync(Event eventItem, UpdateEventRequest request)
         {
-            var eventItem = await _eventRepository.GetEventDetailAsync(id);
-            if (eventItem == null) return (false, "Event not found.");
+            var id = eventItem.EventId;
+            var datesChange =
+                request.RegistrationStartDate != eventItem.RegistrationStartDate ||
+                request.RegistrationEndDate != eventItem.RegistrationEndDate ||
+                request.StartDate != eventItem.StartDate ||
+                request.EndDate != eventItem.EndDate;
+
+            // Its text and pictures stay open, for example to add a photo of the winners.
+            if (datesChange || request.TrackIds.Count > 0)
+            {
+                var over = EventRules.RefuseIfOver(eventItem.Status);
+                if (over != null) return over;
+            }
 
             if (!HasValidDateChain(
                     request.RegistrationStartDate,
@@ -203,31 +227,35 @@ namespace SEAL.NET.Services.Implementations
                     request.StartDate,
                     request.EndDate))
             {
-                return (false, "Dates must satisfy RegistrationStartDate < RegistrationEndDate <= StartDate < EndDate.");
+                return ServiceResult.BadRequest("Dates must satisfy RegistrationStartDate < RegistrationEndDate <= StartDate < EndDate.");
             }
+
+            // Its registration deadline cannot be after the start, so a later start would let it open again.
+            if (eventItem.Status == EventStatus.Ongoing && request.StartDate != eventItem.StartDate)
+                return ServiceResult.BadRequest("The start time cannot be changed while the event is running.");
 
             var hasSubmissions = await _eventRepository.HasSubmissionsAsync(id);
             if (hasSubmissions && request.StartDate != eventItem.StartDate)
-                return (false, "The start time cannot be changed after a submission has been made. Only the end time can be updated.");
+                return ServiceResult.BadRequest("The start time cannot be changed after a submission has been made. Only the end time can be updated.");
 
             var hasRegisteredTeams = eventItem.Categories.Any(c => c.Teams.Any());
             if (hasRegisteredTeams &&
                 request.RegistrationEndDate != eventItem.RegistrationEndDate &&
                 request.RegistrationEndDate < DateTime.UtcNow)
             {
-                return (false, "RegistrationEndDate cannot be moved into the past after teams have registered.");
+                return ServiceResult.BadRequest("RegistrationEndDate cannot be moved into the past after teams have registered.");
             }
 
             // Once the event has actually started, the registration window is frozen — admins
             // cannot extend (or shorten) it. Lets ongoing events stay predictable for teams.
             if (request.RegistrationEndDate != eventItem.RegistrationEndDate &&
-                eventItem.StartDate <= DateTime.UtcNow)
+                (eventItem.Status == EventStatus.Ongoing || eventItem.StartDate <= DateTime.UtcNow))
             {
-                return (false, "RegistrationEndDate cannot be changed after the event has started.");
+                return ServiceResult.BadRequest("RegistrationEndDate cannot be changed after the event has started.");
             }
 
             if (eventItem.Rounds.Any(r => r.SubmissionDeadline < request.StartDate || r.SubmissionDeadline > request.EndDate))
-                return (false, "All round deadlines must remain within the event date range.");
+                return ServiceResult.BadRequest("All round deadlines must remain within the event date range.");
 
             eventItem.EventName = request.EventName;
             eventItem.Description = request.Description;
@@ -253,7 +281,7 @@ namespace SEAL.NET.Services.Implementations
             // modified, which can make populated events fail while empty events work.
             // Changing the scalar properties above is enough for EF change tracking.
             await _eventRepository.SaveChangesAsync();
-            return (true, "Updated successfully.");
+            return ServiceResult.OkMessage("Updated successfully.");
         }
 
         public async Task<(bool Success, string Message)> DeleteEventAsync(Guid id)
@@ -286,80 +314,93 @@ namespace SEAL.NET.Services.Implementations
                 : $"Every round needs scoring criteria that give points. Missing: {string.Join(", ", missing)}.";
         }
 
-        public async Task<(bool Success, string Message)> PublishEventAsync(Guid id, Guid actorId)
-        {
-            _ = actorId;
-            var eventItem = await _eventRepository.GetEventDetailAsync(id);
-            if (eventItem == null) return (false, "Event not found.");
+        /// <summary>
+        /// Loads the event while nobody else can change it, its rounds, or anything its
+        /// results depend on. Two admins pressing different buttons take turns this way. The
+        /// audit entry is saved in the same transaction, so no change is ever missing from it.
+        /// </summary>
+        private Task<ServiceResult> ChangeEventAsync(
+            Guid id, Func<Event, Task<ServiceResult>> change, Guid? actorUserId, string action, string description) =>
+            LockedTransaction.RunAsync(_context, _logger, EventLock.ToChangeEvent(id), async () =>
+            {
+                var eventItem = await _eventRepository.GetEventDetailAsync(id);
+                if (eventItem == null)
+                    return ServiceResult.NotFound("Event not found.");
 
+                var result = await change(eventItem);
+                if (result.Outcome == ServiceOutcome.Ok)
+                    await _auditLogService.LogAsync(actorUserId, action, "Event", id.ToString(), description);
+                return result;
+            });
+
+        private async Task<ServiceResult> MoveToAsync(Event eventItem, EventStatus status, string message)
+        {
+            eventItem.Status = status;
+            await _context.SaveChangesAsync();
+            return ServiceResult.OkMessage(message);
+        }
+
+        public Task<ServiceResult> PublishEventAsync(Guid? actorUserId, Guid id) => ChangeEventAsync(id, async eventItem =>
+        {
             if (eventItem.Status != EventStatus.Draft)
-                return (false, "Only Draft events can be published.");
+                return ServiceResult.BadRequest("Only Draft events can be published.");
 
             if (eventItem.Categories.Count == 0)
-                return (false, "Cannot publish an event without at least one category.");
+                return ServiceResult.BadRequest("Cannot publish an event without at least one category.");
 
             if (eventItem.Rounds.Count == 0)
-                return (false, "Cannot publish an event without at least one round.");
+                return ServiceResult.BadRequest("Cannot publish an event without at least one round.");
 
             var refusal = await RefuseIfRoundsCannotBeScoredAsync(id);
-            if (refusal != null) return (false, refusal);
+            if (refusal != null) return ServiceResult.BadRequest(refusal);
 
-            eventItem.Status = EventStatus.Published;
-            await _eventRepository.SaveChangesAsync();
-            return (true, "Event published successfully.");
-        }
+            return await MoveToAsync(eventItem, EventStatus.Published, "Event published successfully.");
+        }, actorUserId, "publish_event", $"Published event {id}.");
 
-        public async Task<(bool Success, string Message)> StartEventAsync(Guid id, Guid actorId)
+        public Task<ServiceResult> StartEventAsync(Guid? actorUserId, Guid id) => ChangeEventAsync(id, async eventItem =>
         {
-            _ = actorId;
-            var eventItem = await _eventRepository.GetEventDetailAsync(id);
-            if (eventItem == null) return (false, "Event not found.");
-
             if (eventItem.Status != EventStatus.Published)
-                return (false, "Only Published events can be started.");
+                return ServiceResult.BadRequest("Only Published events can be started.");
 
             if (DateTime.UtcNow < eventItem.StartDate)
-                return (false, "Event cannot be started before its StartDate.");
+                return ServiceResult.BadRequest("Event cannot be started before its StartDate.");
 
             var refusal = await RefuseIfRoundsCannotBeScoredAsync(id);
-            if (refusal != null) return (false, refusal);
+            if (refusal != null) return ServiceResult.BadRequest(refusal);
 
-            eventItem.Status = EventStatus.Ongoing;
-            await _eventRepository.SaveChangesAsync();
-            return (true, "Event started successfully.");
-        }
+            return await MoveToAsync(eventItem, EventStatus.Ongoing, "Event started successfully.");
+        }, actorUserId, "start_event", $"Started event {id}.");
 
-        public async Task<(bool Success, string Message)> CompleteEventAsync(Guid id, Guid actorId)
+        /// <summary>
+        /// An event with teams left ends when its final round is closed, because only that
+        /// ranks them and awards the prizes. This is for an event where nobody is left, for
+        /// example when every team was eliminated before the final.
+        /// </summary>
+        public Task<ServiceResult> CompleteEventAsync(Guid? actorUserId, Guid id) => ChangeEventAsync(id, async eventItem =>
         {
-            _ = actorId;
-            var eventItem = await _eventRepository.GetEventDetailAsync(id);
-            if (eventItem == null) return (false, "Event not found.");
-
             if (eventItem.Status != EventStatus.Ongoing)
-                return (false, "Only Ongoing events can be completed.");
+                return ServiceResult.BadRequest("Only Ongoing events can be completed.");
 
-            eventItem.Status = EventStatus.Completed;
-            await _eventRepository.SaveChangesAsync();
-            return (true, "Event completed successfully.");
-        }
+            var competing = await _context.Teams.CountAsync(t =>
+                t.Category.EventId == id && EventRules.Competing.Contains(t.Status));
+            if (competing > 0)
+                return ServiceResult.Conflict(
+                    "ResultsNotReady",
+                    $"{competing} team(s) are still competing. Close the final round to rank them and end the event, or cancel the event.");
 
-        public async Task<(bool Success, string Message)> CancelEventAsync(Guid id, Guid actorId, string? reason)
+            return await MoveToAsync(eventItem, EventStatus.Completed, "Event completed successfully.");
+        }, actorUserId, "complete_event", $"Completed event {id}.");
+
+        public Task<ServiceResult> CancelEventAsync(Guid? actorUserId, Guid id, string? reason) => ChangeEventAsync(id, async eventItem =>
         {
-            _ = actorId;
-            _ = reason;
-            var eventItem = await _eventRepository.GetEventDetailAsync(id);
-            if (eventItem == null) return (false, "Event not found.");
-
             if (eventItem.Status == EventStatus.Completed)
-                return (false, "Completed events cannot be cancelled.");
+                return ServiceResult.BadRequest("Completed events cannot be cancelled.");
 
             if (eventItem.Status == EventStatus.Cancelled)
-                return (false, "Event is already cancelled.");
+                return ServiceResult.BadRequest("Event is already cancelled.");
 
-            eventItem.Status = EventStatus.Cancelled;
-            await _eventRepository.SaveChangesAsync();
-            return (true, "Event cancelled successfully.");
-        }
+            return await MoveToAsync(eventItem, EventStatus.Cancelled, "Event cancelled successfully.");
+        }, actorUserId, "cancel_event", $"Cancelled event {id}. Reason: {reason ?? "No reason provided"}.");
 
         public async Task<(bool Success, string Message)> RegisterForEventAsync(Guid eventId, Guid userId, string role)
         {

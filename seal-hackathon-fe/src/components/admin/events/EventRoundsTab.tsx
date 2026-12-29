@@ -53,6 +53,8 @@ export default function EventRoundsTab({
   // Closing this one ends the competition. A practice round never does.
   const finalRoundId = selectedEvent.rounds.filter((round) => !round.isCalibration).at(-1)?.roundId;
 
+  const isEventOver = selectedEvent.status === "Completed" || selectedEvent.status === "Cancelled";
+
   return (
     <div>
       {selectedEvent.rounds.length === 0 && (
@@ -95,16 +97,16 @@ export default function EventRoundsTab({
               )}
             </div>
             <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-              <button className="btn btn-secondary btn-sm" onClick={() => onBeginEditRound(round)} disabled={saving || deletingRoundId !== ""}>
+              <button className="btn btn-secondary btn-sm" onClick={() => onBeginEditRound(round)} disabled={isEventOver || round.isCompleted || saving || deletingRoundId !== ""}>
                 <Pencil size={13} /> Edit Round
               </button>
-              <button className="btn btn-danger btn-sm" onClick={() => onDeleteRound(round)} disabled={saving || deletingRoundId !== ""}>
+              <button className="btn btn-danger btn-sm" onClick={() => onDeleteRound(round)} disabled={isEventOver || round.isCompleted || round.hasSubmissions || saving || deletingRoundId !== ""}>
                 {deletingRoundId === round.roundId ? <span className="spinner" /> : <><Trash2 size={13} /> Delete Round</>}
               </button>
               <button
                 className="btn btn-secondary btn-sm"
                 onClick={() => onAdvanceRound(round, round.roundId === finalRoundId)}
-                disabled={round.isCompleted || advancingId !== "" || loading || saving || deletingRoundId !== "" || selectedEvent.status === "Completed"}
+                disabled={round.isCompleted || advancingId !== "" || loading || saving || deletingRoundId !== "" || selectedEvent.status !== "Ongoing"}
               >
                 {advancingId === round.roundId
                   ? <span className="spinner" />
@@ -185,7 +187,7 @@ export default function EventRoundsTab({
                     onChange={(event) =>
                       setRoundEditForm((cur) => ({ ...cur, isCalibration: event.target.checked }))
                     }
-                    disabled={saving}
+                    disabled={saving || round.hasSubmissions}
                   />
                   Calibration round (practice)
                 </label>
@@ -224,6 +226,7 @@ export default function EventRoundsTab({
                   <button
                     type="button"
                     className="btn btn-secondary"
+                    disabled={saving || round.hasSubmissions}
                     onClick={() => document.getElementById(`edit-round-prompt-${round.roundId}`)?.click()}
                   >
                     Choose File
@@ -235,6 +238,7 @@ export default function EventRoundsTab({
                         type="button"
                         className="btn btn-danger btn-icon btn-sm"
                         style={{ padding: "0.2rem" }}
+                        disabled={saving || round.hasSubmissions}
                         onClick={() => setRoundEditForm((cur) => ({ ...cur, promptDocumentId: null, promptFileName: null }))}
                       >
                         <Trash2 size={13} />

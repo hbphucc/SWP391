@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SEAL.NET.DTOs.Event;
 using SEAL.NET.Services.Interfaces;
+using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using SEAL.NET.Services.Common;
 
@@ -99,17 +100,7 @@ namespace SEAL.NET.Controllers
         [HttpPut("{id:guid}")]
         [Authorize(Roles = "Admin")]
         public async Task<IActionResult> UpdateEvent(Guid id, [FromBody] UpdateEventRequest request)
-        {
-            var result = await _eventService.UpdateEventAsync(id, request);
-            if (!result.Success) return this.ToActionResult(ServiceResult.BadRequest(result.Message));
-            await _auditLogService.LogAsync(
-                GetActorUserId(),
-                "update_event",
-                "Event",
-                id.ToString(),
-                $"Updated event {request.EventName}.");
-            return Ok(new { message = result.Message });
-        }
+            => this.ToActionResult(await _eventService.UpdateEventAsync(GetActorUserId(), id, request));
 
         [HttpDelete("{id:guid}")]
         [Authorize(Roles = "Admin")]
@@ -129,74 +120,27 @@ namespace SEAL.NET.Controllers
         [HttpPost("{id:guid}/publish")]
         [Authorize(Roles = "Admin")]
         public async Task<IActionResult> PublishEvent(Guid id)
-        {
-            var actorId = GetActorUserId();
-            var result = await _eventService.PublishEventAsync(id, actorId ?? Guid.Empty);
-            if (!result.Success) return this.ToActionResult(ServiceResult.BadRequest(result.Message));
-
-            await _auditLogService.LogAsync(
-                actorId,
-                "publish_event",
-                "Event",
-                id.ToString(),
-                $"Published event {id}.");
-            return Ok(new { message = result.Message });
-        }
+            => this.ToActionResult(await _eventService.PublishEventAsync(GetActorUserId(), id));
 
         [HttpPost("{id:guid}/start")]
         [Authorize(Roles = "Admin")]
         public async Task<IActionResult> StartEvent(Guid id)
-        {
-            var actorId = GetActorUserId();
-            var result = await _eventService.StartEventAsync(id, actorId ?? Guid.Empty);
-            if (!result.Success) return this.ToActionResult(ServiceResult.BadRequest(result.Message));
-
-            await _auditLogService.LogAsync(
-                actorId,
-                "start_event",
-                "Event",
-                id.ToString(),
-                $"Started event {id}.");
-            return Ok(new { message = result.Message });
-        }
+            => this.ToActionResult(await _eventService.StartEventAsync(GetActorUserId(), id));
 
         [HttpPost("{id:guid}/complete")]
         [Authorize(Roles = "Admin")]
         public async Task<IActionResult> CompleteEvent(Guid id)
-        {
-            var actorId = GetActorUserId();
-            var result = await _eventService.CompleteEventAsync(id, actorId ?? Guid.Empty);
-            if (!result.Success) return this.ToActionResult(ServiceResult.BadRequest(result.Message));
-
-            await _auditLogService.LogAsync(
-                actorId,
-                "complete_event",
-                "Event",
-                id.ToString(),
-                $"Completed event {id}.");
-            return Ok(new { message = result.Message });
-        }
+            => this.ToActionResult(await _eventService.CompleteEventAsync(GetActorUserId(), id));
 
         [HttpPost("{id:guid}/cancel")]
         [Authorize(Roles = "Admin")]
         public async Task<IActionResult> CancelEvent(Guid id, [FromBody] CancelEventRequest? request)
-        {
-            var actorId = GetActorUserId();
-            var result = await _eventService.CancelEventAsync(id, actorId ?? Guid.Empty, request?.Reason);
-            if (!result.Success) return this.ToActionResult(ServiceResult.BadRequest(result.Message));
-
-            await _auditLogService.LogAsync(
-                actorId,
-                "cancel_event",
-                "Event",
-                id.ToString(),
-                $"Cancelled event {id}. Reason: {request?.Reason ?? "No reason provided"}.");
-            return Ok(new { message = result.Message });
-        }
+            => this.ToActionResult(await _eventService.CancelEventAsync(GetActorUserId(), id, request?.Reason));
     }
 
     public class CancelEventRequest
     {
+        [MaxLength(500)]
         public string? Reason { get; set; }
     }
 }

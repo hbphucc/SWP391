@@ -22,6 +22,8 @@ export type EventDto = {
   eventId: string;
   eventName: string;
   description?: string | null;
+  posterUrl?: string | null;
+  winnerImageUrl?: string | null;
   registrationStartDate: string;
   registrationEndDate: string;
   startDate: string;

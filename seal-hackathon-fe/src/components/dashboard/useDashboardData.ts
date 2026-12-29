@@ -7,7 +7,6 @@ import { App } from "antd";
 import type {
   ActivityItem,
   DashboardMetrics,
-  DashboardTeamSummary,
   DeadlineItem,
   InvitationResponse,
   MappedEvent,
@@ -53,7 +52,6 @@ export function useDashboardData() {
   const isAdmin = userRoles.includes("Admin");
   const canJudge = isAdmin || userRoles.includes("Judge");
   const isMemberish = userRoles.includes("Member") || userRoles.includes("TeamLeader");
-  const currentUserId = user?.id ?? null;
   const isMentorOrJudge = userRoles.includes("Mentor") || userRoles.includes("Judge");
 
   const { data: rawEvents = [], isLoading, error: eventsError } = useQuery({
@@ -64,12 +62,6 @@ export function useDashboardData() {
   const { data: rawInvites = [] } = useQuery({
     queryKey: ["team-invitations-received"],
     queryFn: () => apiRequest<InvitationResponse[]>("/teams/invitations/received"),
-  });
-  // "No team" is an expected 404 — don't retry it; the null is meaningful.
-  const { data: myTeam = null } = useQuery({
-    queryKey: ["my-team"],
-    queryFn: () => apiRequest<DashboardTeamSummary>("/teams/my-team"),
-    retry: false,
   });
   const { data: myRegistrations = [] } = useQuery({
     queryKey: ["my-registrations"],
@@ -193,9 +185,8 @@ export function useDashboardData() {
     metrics,
     activities,
     deadlines,
-    myTeam,
     myRegistrations,
-    userRoles, isAdmin, canJudge, isMemberish, currentUserId,
+    userRoles, isAdmin, canJudge, isMemberish,
     handleAcceptInvite, handleDeclineInvite, handleRegisterEvent,
   };
 }

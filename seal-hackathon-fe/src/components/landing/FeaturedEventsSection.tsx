@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import Image from "next/image";
 import { motion } from "framer-motion";
-import { Globe } from "lucide-react";
+import { Globe, RefreshCw } from "lucide-react";
 import styles from "./LandingPage.module.css";
 import EventCard from "./EventCard";
 import { type EventDto, type LandingTab, getFeaturedEvents } from "./landingData";
@@ -18,10 +18,15 @@ const TAB_TITLE: Record<LandingTab, string> = {
 interface FeaturedEventsSectionProps {
   events: EventDto[];
   loading: boolean;
+  failed: boolean;
+  retrying: boolean;
+  onRetry: () => void;
   onSelect: (event: EventDto) => void;
 }
 
-export default function FeaturedEventsSection({ events, loading, onSelect }: FeaturedEventsSectionProps) {
+export default function FeaturedEventsSection({
+  events, loading, failed, retrying, onRetry, onSelect,
+}: FeaturedEventsSectionProps) {
   const [activeTab, setActiveTab] = useState<LandingTab>("featured");
 
   const displayedEvents = useMemo(() => {
@@ -56,6 +61,13 @@ export default function FeaturedEventsSection({ events, loading, onSelect }: Fea
 
       {loading ? (
         <div className={styles.eventsStateMessage}>Loading events…</div>
+      ) : failed ? (
+        <div className={styles.eventsStateMessage} role="alert">
+          <p>We could not load the events. The server may be waking up, which can take a minute.</p>
+          <button className="btn btn-secondary" onClick={onRetry} disabled={retrying}>
+            <RefreshCw size={15} /> {retrying ? "Retrying…" : "Retry"}
+          </button>
+        </div>
       ) : displayedEvents.length === 0 ? (
         <div className={styles.eventsStateMessage}>
           <Image src="/images/empty_state.png" alt="Empty" width={250} height={250} className={styles.emptyStateImage} />

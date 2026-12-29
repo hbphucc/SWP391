@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using SEAL.NET.Data;
 using SEAL.NET.Models.Entities;
+using SEAL.NET.Models.Enums;
 using SEAL.NET.Tests.Support;
 
 namespace SEAL.NET.Tests.Integration;
@@ -39,7 +40,7 @@ public sealed class ApiContractTests(PostgresFixture postgres) : IAsyncLifetime
         var visitor = _api.CreateBrowser();
         var (member, _) = await _api.SignInAsync("Member");
 
-        await AssertErrorAsync(await visitor.GetAsync("/api/teams/my-team"), HttpStatusCode.Unauthorized, "Unauthorized");
+        await AssertErrorAsync(await visitor.GetAsync("/api/teams/mine"), HttpStatusCode.Unauthorized, "Unauthorized");
         await AssertErrorAsync(await member.GetAsync("/api/admin/users"), HttpStatusCode.Forbidden, "Forbidden");
         await AssertErrorAsync(await member.GetAsync($"/api/documents/{Guid.NewGuid()}/download"), HttpStatusCode.NotFound, "NotFound");
         await AssertErrorAsync(await member.GetAsync("/api/nowhere"), HttpStatusCode.NotFound, "NotFound");
@@ -48,6 +49,108 @@ public sealed class ApiContractTests(PostgresFixture postgres) : IAsyncLifetime
         var stranger = _api.CreateClient();
         await AssertErrorAsync(
             await stranger.PostAsJsonAsync("/api/auth/login", new { }), HttpStatusCode.Forbidden, "InvalidOrigin");
+    }
+
+    /// <summary>With the addresses and field names the frontend uses.</summary>
+    [Fact]
+    public async Task A_leader_manages_the_team_they_name()
+    {
+        var (leader, leaderId) = await _api.SignInAsync("Member");
+        Team team;
+        ApplicationUser candidate;
+        await using (var db = PostgresFixture.CreateContext(_connectionString))
+        {
+            var competition = new Competition(db);
+            team = competition.AddTeam(memberCount: 4, leader: await db.Users.SingleAsync(u => u.Id == leaderId));
+            candidate = competition.AddUser();
+            await competition.SaveAsync();
+        }
+        var members = team.Members.Where(m => m.UserId != leaderId).ToList();
+        var address = $"/api/teams/{team.TeamId}";
+
+        (await leader.PutAsJsonAsync(address, new { teamName = "Renamed" })).EnsureSuccessStatusCode();
+        (await leader.PostAsJsonAsync($"{address}/invitations", new { studentCodeOrEmail = candidate.Email })).EnsureSuccessStatusCode();
+        (await leader.DeleteAsync($"{address}/members/{members[0].UserId}")).EnsureSuccessStatusCode();
+        await AssertErrorAsync(
+            await leader.PostAsJsonAsync($"{address}/members/{members[1].UserId}/kick-request", new { reason = "Left" }),
+            HttpStatusCode.BadRequest, "BadRequest"); // a pending team removes members itself
+
+        var mine = await leader.GetFromJsonAsync<JsonElement>("/api/teams/mine");
+        var shown = Assert.Single(mine.EnumerateArray());
+        Assert.Equal(("Renamed", 3), (shown.GetProperty("teamName").GetString(), shown.GetProperty("members").GetArrayLength()));
+        Assert.True(shown.GetProperty("category").TryGetProperty("eventId", out _));
+
+        (await leader.GetAsync($"/api/matchmaking/suggestions?teamId={team.TeamId}")).EnsureSuccessStatusCode();
+        (await leader.PutAsJsonAsync($"{address}/transfer-leader",
+            new { newLeaderStudentCodeOrEmail = members[1].User!.Email })).EnsureSuccessStatusCode();
+        (await leader.PostAsync($"{address}/leave", null)).EnsureSuccessStatusCode();
+        Assert.Empty((await leader.GetFromJsonAsync<JsonElement>("/api/teams/mine")).EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Every_way_to_bring_someone_in_follows_the_registration_window()
+    {
+        var (leader, leaderId) = await _api.SignInAsync("Member");
+        Team team;
+        ApplicationUser[] people;
+        await using var db = PostgresFixture.CreateContext(_connectionString);
+        var competition = new Competition(db);
+        team = competition.AddTeam(leader: await db.Users.SingleAsync(u => u.Id == leaderId));
+        people = [competition.AddUser(), competition.AddUser(), competition.AddUser()];
+        await competition.SaveAsync();
+        Task<HttpResponseMessage>[] BringIn() =>
+        [
+            leader.PostAsJsonAsync("/api/teams/invitations", new { teamId = team.TeamId, inviteeUserId = people[0].Id }),
+            leader.PostAsJsonAsync($"/api/teams/{team.TeamId}/invitations", new { studentCodeOrEmail = people[1].Email }),
+            leader.PostAsJsonAsync($"/api/teams/{team.TeamId}/members", new { userId = people[2].Id })
+        ];
+
+        async Task SetWindowAsync(int opensInDays, int closesInDays)
+        {
+            competition.Event.RegistrationStartDate = DateTime.UtcNow.AddDays(opensInDays);
+            competition.Event.RegistrationEndDate = DateTime.UtcNow.AddDays(closesInDays);
+            await db.SaveChangesAsync();
+        }
+
+        await SetWindowAsync(-3, -1);
+        foreach (var refused in await Task.WhenAll(BringIn()))
+            await AssertErrorAsync(refused, HttpStatusCode.Conflict, "RegistrationClosed");
+        await SetWindowAsync(1, 2);
+        foreach (var refused in await Task.WhenAll(BringIn()))
+            await AssertErrorAsync(refused, HttpStatusCode.Conflict, "RegistrationNotStarted");
+        Assert.Empty(await db.TeamInvitations.ToListAsync());
+        Assert.Equal(1, await db.TeamMembers.CountAsync());
+
+        await SetWindowAsync(-1, 1);
+        Assert.All(await Task.WhenAll(BringIn()), sent => Assert.Equal(HttpStatusCode.OK, sent.StatusCode));
+    }
+
+    [Fact]
+    public async Task The_audit_log_names_the_admin_who_changed_an_event_or_closed_a_round()
+    {
+        var (admin, adminId) = await _api.SignInAsync("Admin");
+        await using var db = PostgresFixture.CreateContext(_connectionString);
+        var competition = new Competition(db);
+        var round = competition.AddRound();
+        var criteria = competition.AddCriteria(round, weight: 100, maxScore: 10);
+        var team = competition.AddTeam(memberCount: 3);
+        (team.Status, team.CurrentRoundId) = (TeamStatus.Approved, round.RoundId);
+        competition.AddScore(competition.AddSubmission(team, round), competition.AddJudge(round), criteria, 8);
+        competition.Event.Status = EventStatus.Ongoing;
+        await competition.SaveAsync();
+        var other = new Competition(db);
+        await other.SaveAsync();
+
+        (await admin.PostAsync($"/api/admin/rounds/{round.RoundId}/advance", null)).EnsureSuccessStatusCode();
+        (await admin.PostAsJsonAsync($"/api/events/{other.Event.EventId}/cancel", new { reason = "Storm" })).EnsureSuccessStatusCode();
+        await AssertErrorAsync(
+            await admin.PostAsJsonAsync($"/api/events/{other.Event.EventId}/cancel", new { reason = new string('x', 501) }),
+            HttpStatusCode.BadRequest, "ValidationFailed"); // more than an entry can hold
+
+        var entries = await db.AuditLogs.Where(l => l.ActorUserId == adminId).OrderBy(l => l.CreatedAt).ToListAsync();
+        Assert.Equal(["close_round", "cancel_event"], entries.Select(l => l.Action));
+        Assert.Contains("ended the event", entries[0].Description);
+        Assert.Contains("Storm", entries[1].Description);
     }
 
     [Fact]

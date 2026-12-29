@@ -6,8 +6,7 @@ namespace SEAL.NET.Services.Interfaces
     public interface IMatchmakingService
     {
         Task<ServiceResult> GetFreeAgentsAsync(Guid? eventId, Guid? categoryId, string? search, string? role);
-        Task<ServiceResult> GetSuggestionsAsync(Guid currentUserId);
-        Task<ServiceResult> CreateInvitationAsync(Guid? currentUserId, CreateInvitationRequest request);
+        Task<ServiceResult> GetSuggestionsAsync(Guid currentUserId, Guid teamId);
         Task<ServiceResult> GetSentInvitationsAsync(Guid? currentUserId);
         Task<ServiceResult> GetReceivedInvitationsAsync(Guid? currentUserId);
         Task<ServiceResult> AcceptInvitationAsync(Guid? currentUserId, Guid invitationId);

@@ -7,11 +7,12 @@ interface TeamHeaderBarProps {
   isLeader: boolean;
   loading: boolean;
   submitting: boolean;
+  canLeave: boolean;
   onRefresh: () => void;
   onLeaveTeam: () => void;
 }
 
-export default function TeamHeaderBar({ myTeam, isLeader, loading, submitting, onRefresh, onLeaveTeam }: TeamHeaderBarProps) {
+export default function TeamHeaderBar({ myTeam, isLeader, loading, submitting, canLeave, onRefresh, onLeaveTeam }: TeamHeaderBarProps) {
   const router = useRouter();
 
   return (
@@ -42,9 +43,11 @@ export default function TeamHeaderBar({ myTeam, isLeader, loading, submitting, o
         <button className="btn btn-secondary" onClick={onRefresh} disabled={loading || submitting}>
           <RefreshCw size={16} /> Refresh
         </button>
-        <button className="btn btn-ghost danger" onClick={onLeaveTeam} disabled={submitting}>
-          {isLeader && (myTeam.status === "Champion" || myTeam.status === "Eliminated" || myTeam.eventStatus === "Completed") ? "Disband Team" : "Leave Team"}
-        </button>
+        {canLeave && (
+          <button className="btn btn-ghost danger" onClick={onLeaveTeam} disabled={submitting}>
+            {isLeader ? "Disband Team" : "Leave Team"}
+          </button>
+        )}
       </div>
     </div>
   );

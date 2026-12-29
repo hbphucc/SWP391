@@ -5,7 +5,6 @@ using SEAL.NET.DTOs.Score;
 using SEAL.NET.Models.Entities;
 using SEAL.NET.Services.Common;
 using SEAL.NET.Services.Implementations;
-using SEAL.NET.Services.Interfaces;
 using SEAL.NET.Tests.Support;
 
 namespace SEAL.NET.Tests.Integration;
@@ -33,7 +32,7 @@ public class ScoringTests(PostgresFixture postgres)
     private Task<ServiceResult> SubmitAsync(ApplicationDbContext db, Scene scene, ApplicationUser judge, decimal value) =>
         Service(db).SubmitScoreAsync(judge.Id, new CreateScoreRequest
         {
-            SubmissionId = scene.Submission.SubmissionId,
+            SubmissionId = scene.Submission.SubmissionId, SubmissionRevision = 1,
             CriteriaId = scene.Criteria.CriteriaId,
             ScoreValue = value
         });
@@ -42,7 +41,7 @@ public class ScoringTests(PostgresFixture postgres)
         ApplicationDbContext db, Scene scene, ApplicationUser judge, decimal value, bool finalize) =>
         Service(db).SaveEvaluationAsync(judge.Id, new SaveEvaluationRequest
         {
-            SubmissionId = scene.Submission.SubmissionId,
+            SubmissionId = scene.Submission.SubmissionId, SubmissionRevision = 1,
             Finalize = finalize,
             Scores = [new SaveCriterionScoreDto { CriteriaId = scene.Criteria.CriteriaId, ScoreValue = value }]
         }, isAdmin: false);
@@ -91,7 +90,7 @@ public class ScoringTests(PostgresFixture postgres)
         // One criterion from an earlier draft, the other sent now: complete, so both lock.
         await Service(db).SubmitScoreAsync(judge.Id, new CreateScoreRequest
         {
-            SubmissionId = scene.Submission.SubmissionId, CriteriaId = second.CriteriaId, ScoreValue = 4
+            SubmissionId = scene.Submission.SubmissionId, SubmissionRevision = 1, CriteriaId = second.CriteriaId, ScoreValue = 4
         });
         Assert.Equal(ServiceOutcome.Ok, (await SaveAsync(db, scene, judge, 7, finalize: true)).Outcome);
         Assert.All(await StoredScoresAsync(scene), s => Assert.True(s.IsLocked));
@@ -207,7 +206,7 @@ public class ScoringTests(PostgresFixture postgres)
                 db, new BrokenNotificationService(), new AuditLogService(db), NullLogger<ScoreService>.Instance)
             .SaveEvaluationAsync(judge.Id, new SaveEvaluationRequest
             {
-                SubmissionId = scene.Submission.SubmissionId, Finalize = true,
+                SubmissionId = scene.Submission.SubmissionId, SubmissionRevision = 1, Finalize = true,
                 Scores = [new SaveCriterionScoreDto { CriteriaId = scene.Criteria.CriteriaId, ScoreValue = 7 }]
             }, isAdmin: false);
 
@@ -229,22 +228,16 @@ public class ScoringTests(PostgresFixture postgres)
         await Assert.ThrowsAsync<InvalidOperationException>(() => wholeEvaluation
             ? service.SaveEvaluationAsync(judge.Id, new SaveEvaluationRequest
             {
-                SubmissionId = scene.Submission.SubmissionId, Finalize = true,
+                SubmissionId = scene.Submission.SubmissionId, SubmissionRevision = 1, Finalize = true,
                 Scores = [new SaveCriterionScoreDto { CriteriaId = scene.Criteria.CriteriaId, ScoreValue = 7 }]
             }, isAdmin: false)
             : service.SubmitScoreAsync(judge.Id, new CreateScoreRequest
             {
-                SubmissionId = scene.Submission.SubmissionId, CriteriaId = scene.Criteria.CriteriaId, ScoreValue = 7
+                SubmissionId = scene.Submission.SubmissionId, SubmissionRevision = 1, CriteriaId = scene.Criteria.CriteriaId, ScoreValue = 7
             }));
 
         Assert.Empty(await StoredScoresAsync(scene));
         Assert.Empty(_notifications.Recipients);
-    }
-
-    private sealed class BrokenAuditLog : IAuditLogService
-    {
-        public Task LogAsync(Guid? actorUserId, string action, string entityType, string? entityId, string? description) =>
-            throw new InvalidOperationException("The audit log is down.");
     }
 
     [Fact]
@@ -267,7 +260,7 @@ public class ScoringTests(PostgresFixture postgres)
             return (await new ScoreService(db, new FakeNotificationService(), new FakeAuditLogService(), NullLogger<ScoreService>.Instance)
                 .SaveEvaluationAsync(w.Judge.Id, new SaveEvaluationRequest
                 {
-                    SubmissionId = w.Submission.SubmissionId, Finalize = true,
+                    SubmissionId = w.Submission.SubmissionId, SubmissionRevision = 1, Finalize = true,
                     Scores = [new SaveCriterionScoreDto { CriteriaId = criteria.CriteriaId, ScoreValue = 7 }]
                 }, isAdmin: false)).Outcome;
         }));

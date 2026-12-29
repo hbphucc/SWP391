@@ -81,14 +81,14 @@ public class MatchmakingTests(PostgresFixture postgres)
     [Fact]
     public async Task Suggestions_explain_what_the_candidate_adds_to_the_team()
     {
-        var (leaderId, candidateId) = await ArrangeAsync(c =>
+        var (team, candidateId) = await ArrangeAsync(c =>
         {
             var leader = AddProfile(c, "Lead", DeveloperRole.Backend, "C#", _tag);
             var team = c.AddTeam(leader: leader);
-            return (team.LeaderId, AddProfile(c, "Ann", DeveloperRole.Frontend, "C#,React", _tag).Id);
+            return (team, AddProfile(c, "Ann", DeveloperRole.Frontend, "C#,React", _tag).Id);
         });
 
-        var result = await MatchAsync(s => s.GetSuggestionsAsync(leaderId));
+        var result = await MatchAsync(s => s.GetSuggestionsAsync(team.LeaderId, team.TeamId));
 
         var suggestions = Assert.IsType<List<MatchmakingSuggestionDto>>(result.Body);
         Assert.Equal(
@@ -101,7 +101,7 @@ public class MatchmakingTests(PostgresFixture postgres)
     {
         var team = await ArrangeAsync(c => c.AddTeam(leader: AddProfile(c, "Lead", DeveloperRole.Backend, "C#")));
 
-        var result = await MatchAsync(s => s.GetSuggestionsAsync(team.LeaderId));
+        var result = await MatchAsync(s => s.GetSuggestionsAsync(team.LeaderId, team.TeamId));
 
         Assert.All(
             Assert.IsType<List<MatchmakingSuggestionDto>>(result.Body).Where(s => s.Role == null && s.Skills.Count == 0),

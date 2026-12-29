@@ -39,3 +39,10 @@ public sealed class FakeAuditLogService : IAuditLogService
         return Task.CompletedTask;
     }
 }
+
+/// <summary>Stands in for an audit log that cannot be written.</summary>
+public sealed class BrokenAuditLog : IAuditLogService
+{
+    public Task LogAsync(Guid? actorUserId, string action, string entityType, string? entityId, string? description) =>
+        throw new InvalidOperationException("The audit log is down.");
+}

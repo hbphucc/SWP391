@@ -8,6 +8,15 @@ namespace SEAL.NET.DTOs.Score
         public string? SlideUrl { get; set; }
         public DateTime SubmittedAt { get; set; }
 
+        /// <summary>Send this back when saving, so the marks are for the project shown here.</summary>
+        public int SubmissionRevision { get; set; }
+
+        /// <summary>
+        /// The judge has a draft for an earlier revision. Its marks are left out and have to
+        /// be given again; its comments are kept for the judge to check.
+        /// </summary>
+        public bool HasOutdatedDraft { get; set; }
+
         public EvaluationTeamDto? Team { get; set; }
         public EvaluationRoundDto? Round { get; set; }
 

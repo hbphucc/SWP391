@@ -16,7 +16,7 @@ public sealed class Competition
         Event = new Event
         {
             EventName = "Test event",
-            Status = EventStatus.Published,
+            Status = EventStatus.Ongoing, // registration is still open, so every kind of test can use it
             RegistrationStartDate = DateTime.UtcNow.AddDays(-1),
             RegistrationEndDate = DateTime.UtcNow.AddDays(1),
             StartDate = DateTime.UtcNow.AddDays(2),
@@ -28,6 +28,11 @@ public sealed class Competition
 
     public Event Event { get; }
     public Category Category { get; }
+
+    public void Add(object entity) => _db.Add(entity);
+
+    /// <summary>Takes back something added before, for a scene that differs in one point.</summary>
+    public void Remove(object entity) => _db.Remove(entity);
 
     public Task SaveAsync() => _db.SaveChangesAsync();
 
@@ -72,10 +77,24 @@ public sealed class Competition
         {
             TeamId = team.TeamId,
             InviterUserId = team.LeaderId,
-            InviteeUserId = invitee.Id
+            InviteeUserId = invitee.Id,
+            JoiningUserId = invitee.Id
         };
         _db.Add(invitation);
         return invitation;
+    }
+
+    public TeamInvitation AskToJoin(Team team, ApplicationUser applicant)
+    {
+        var request = new TeamInvitation
+        {
+            TeamId = team.TeamId,
+            InviterUserId = applicant.Id,
+            InviteeUserId = team.LeaderId,
+            JoiningUserId = applicant.Id
+        };
+        _db.Add(request);
+        return request;
     }
 
     public Round AddRound(bool isCalibration = false)
@@ -117,13 +136,15 @@ public sealed class Competition
     }
 
     /// <summary>Assigns a new judge to the whole category, or to one team when given.</summary>
-    public ApplicationUser AddJudge(Round round, Team? onlyTeam = null)
+    public ApplicationUser AddJudge(Round round, Team? onlyTeam = null) => AddJudge(round.RoundId, onlyTeam);
+
+    public ApplicationUser AddJudge(Guid roundId, Team? onlyTeam = null)
     {
         var judge = AddUser();
         _db.Add(new JudgeAssignment
         {
             JudgeId = judge.Id,
-            RoundId = round.RoundId,
+            RoundId = roundId,
             CategoryId = Category.CategoryId,
             TeamId = onlyTeam?.TeamId
         });
@@ -150,6 +171,7 @@ public sealed class Competition
             JudgeId = judge.Id,
             CriteriaId = criteria.CriteriaId,
             ScoreValue = value,
+            SubmissionRevision = submission.Revision,
             IsLocked = isLocked
         });
     }

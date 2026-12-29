@@ -128,6 +128,9 @@ export default function AdminTeamsPage() {
     [events, selectedEventId],
   );
 
+  // Its results are final, and the backend refuses to change them.
+  const isEventOver = selectedEvent?.status === "Completed" || selectedEvent?.status === "Cancelled";
+
   const eventTeams = useMemo(() => {
     if (!selectedEvent) return [];
     const categoryIds = new Set(selectedEvent.categories.map((category) => category.categoryId));
@@ -340,7 +343,7 @@ export default function AdminTeamsPage() {
                   </td>
                   <td className={styles.cellRight}>
                     <div className={styles.rowActions}>
-                      {team.status !== "Approved" && (
+                      {!isEventOver && team.status === "Pending" && (
                         <button
                           className={`btn btn-sm ${styles.approveBtn}`}
                           disabled={busyAction !== null}
@@ -349,7 +352,7 @@ export default function AdminTeamsPage() {
                           {busyAction === `approve-${team.teamId}` ? <span className="spinner" /> : <><CheckCircle size={14} /> Approve</>}
                         </button>
                       )}
-                      {team.status !== "Eliminated" && (
+                      {!isEventOver && ["Pending", "Approved", "Active"].includes(team.status) && (
                         <button
                           className={`btn btn-sm ${styles.rejectBtn}`}
                           disabled={busyAction !== null}

@@ -13,10 +13,12 @@ namespace SEAL.NET.Controllers
     public class MatchmakingController : ControllerBase
     {
         private readonly IMatchmakingService _matchmakingService;
+        private readonly ITeamService _teamService;
 
-        public MatchmakingController(IMatchmakingService matchmakingService)
+        public MatchmakingController(IMatchmakingService matchmakingService, ITeamService teamService)
         {
             _matchmakingService = matchmakingService;
+            _teamService = teamService;
         }
 
         private Guid? TryGetCurrentUserId()
@@ -34,12 +36,12 @@ namespace SEAL.NET.Controllers
             => this.ToActionResult(await _matchmakingService.GetFreeAgentsAsync(eventId, categoryId, search, role));
 
         [HttpGet("matchmaking/suggestions")]
-        public async Task<IActionResult> GetSuggestions()
-            => this.ToActionResult(await _matchmakingService.GetSuggestionsAsync(TryGetCurrentUserId().GetValueOrDefault()));
+        public async Task<IActionResult> GetSuggestions([FromQuery] Guid teamId)
+            => this.ToActionResult(await _matchmakingService.GetSuggestionsAsync(TryGetCurrentUserId().GetValueOrDefault(), teamId));
 
         [HttpPost("teams/invitations")]
         public async Task<IActionResult> CreateInvitation([FromBody] CreateInvitationRequest request)
-            => this.ToActionResult(await _matchmakingService.CreateInvitationAsync(TryGetCurrentUserId(), request));
+            => this.ToActionResult(await _teamService.InviteMemberAsync(TryGetCurrentUserId().GetValueOrDefault(), request));
 
         [HttpGet("teams/invitations/sent")]
         public async Task<IActionResult> GetSentInvitations()

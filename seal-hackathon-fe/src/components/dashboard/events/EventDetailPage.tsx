@@ -7,6 +7,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { App } from "antd";
 import { apiRequest, fetchCurrentUser } from "@/lib/api";
+import { selectTeam, useMyTeams } from "@/components/team/useMyTeams";
 import { isRouteDeniedForRoles } from "@/components/shell/routePolicies";
 import styles from "./EventDetailPage.module.css";
 
@@ -68,24 +69,7 @@ export default function EventDetailPage({ params }: { params: Promise<{ id: stri
   const canRegisterTeam =
     !!currentUser && !isRouteDeniedForRoles("/dashboard/teams", currentUser.roles);
 
-  // Same key the teams, dashboard and matchmaking screens use. A key of its own
-  // would miss the invalidation they fire after a team is created or left, and
-  // this button would go on offering to register a team that already exists.
-  const { data: myTeam } = useQuery({
-    queryKey: ["my-team"],
-    queryFn: async () => {
-      try {
-        return await apiRequest<{
-          teamId: string;
-          teamName: string;
-          category?: { categoryId: string };
-        }>("/teams/my-team");
-      } catch {
-        return null;
-      }
-    },
-    enabled: canRegisterTeam,
-  });
+  const { teams: myTeams } = useMyTeams({ enabled: canRegisterTeam });
 
   const {
     data: event = null,
@@ -117,12 +101,7 @@ export default function EventDetailPage({ params }: { params: Promise<{ id: stri
   const totalTeams = event.categories.reduce((sum, c) => sum + (c.teamCount ?? 0), 0);
   const sortedRounds = [...event.rounds].sort((a, b) => a.roundOrder - b.roundOrder);
 
-  // A person can compete in more than one event, and /teams/my-team answers for
-  // the account rather than for this event. Offering "View My Team" in this
-  // header without checking would point at a team competing somewhere else.
-  const myTeamCategoryId = myTeam?.category?.categoryId;
-  const myTeamIsInThisEvent =
-    !!myTeamCategoryId && event.categories.some((c) => c.categoryId === myTeamCategoryId);
+  const teamInThisEvent = myTeams.find((team) => team.category.eventId === event.eventId);
 
   return (
     <div className={styles.root}>
@@ -138,8 +117,8 @@ export default function EventDetailPage({ params }: { params: Promise<{ id: stri
             <span className={`badge ${STATUS_BADGE[event.status] || "badge-neutral"}`}>{event.status}</span>
           </div>
         </div>
-        {!canRegisterTeam ? null : myTeamIsInThisEvent ? (
-          <Link href="/dashboard/teams">
+        {!canRegisterTeam ? null : teamInThisEvent ? (
+          <Link href="/dashboard/teams" onClick={() => selectTeam(teamInThisEvent.teamId)}>
             <button className="btn btn-secondary">
               <Users size={15} /> View My Team
             </button>

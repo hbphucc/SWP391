@@ -21,6 +21,12 @@ namespace SEAL.NET.Models.Entities
 
         public DateTime SubmittedAt { get; set; } = DateTime.UtcNow;
 
+        /// <summary>
+        /// Goes up each time the team changes the project. A mark counts only for the
+        /// revision the judge had open, see <see cref="Score.SubmissionRevision"/>.
+        /// </summary>
+        public int Revision { get; set; } = 1;
+
         public Guid RoundId { get; set; }
         public Round Round { get; set; } = null!;
 

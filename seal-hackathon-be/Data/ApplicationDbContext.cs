@@ -136,6 +136,11 @@ namespace SEAL.NET.Data
                 .HasForeignKey(r => r.PromptDocumentId)
                 .OnDelete(DeleteBehavior.SetNull);
 
+            // Teams move from round to round by this order.
+            builder.Entity<Round>()
+                .HasIndex(r => new { r.EventId, r.RoundOrder })
+                .IsUnique();
+
             // Global track catalog: unique name, and an optional back-link from
             // Category. Deleting a track nulls the link rather than cascading, so
             // already-materialized event categories survive.
@@ -217,6 +222,11 @@ namespace SEAL.NET.Data
                 .HasForeignKey(s => s.RoundId)
                 .OnDelete(DeleteBehavior.Restrict);
 
+            // The ranking counts one project per team and round.
+            builder.Entity<Submission>()
+                .HasIndex(s => new { s.TeamId, s.RoundId })
+                .IsUnique();
+
             builder.Entity<Score>()
                 .HasIndex(s => new { s.SubmissionId, s.JudgeId, s.CriteriaId })
                 .IsUnique();
@@ -242,7 +252,7 @@ namespace SEAL.NET.Data
                 .HasConversion<int>();
 
             builder.Entity<TeamInvitation>()
-                .HasIndex(ti => new { ti.TeamId, ti.InviteeUserId })
+                .HasIndex(ti => new { ti.TeamId, ti.JoiningUserId })
                 .IsUnique()
                 .HasFilter("\"Status\" = 0");
 

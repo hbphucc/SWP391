@@ -67,49 +67,58 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.Ok(teams);
         }
 
-        public async Task<ServiceResult> ApproveTeamAsync(Guid? actorUserId, Guid teamId)
+        /// <summary>
+        /// Loads the team while nobody else can change it or close its round, applies the
+        /// change with its audit entry, and tells the members once it is saved.
+        /// </summary>
+        private async Task<ServiceResult> ChangeTeamAsync(
+            Guid teamId,
+            Func<Team, Task<ServiceResult>> change,
+            Func<Team, (string Title, string Message)> notice)
         {
             Team? team = null;
-            // Shares the team's round, so a team cannot be approved into a round that is being closed.
-            FormattableString lockRound = $"""
-                SELECT 1 FROM "Rounds" r JOIN "Teams" t ON t."CurrentRoundId" = r."RoundId"
-                WHERE t."TeamId" = {teamId} FOR SHARE OF r
-                """;
-            var result = await LockedTransaction.RunAsync(_context, _logger, lockRound, async () =>
+            var result = await LockedTransaction.RunAsync(_context, _logger, EventLock.ToChangeTeam(teamId), async () =>
             {
-                (var outcome, team) = await TryApproveTeamAsync(actorUserId, teamId);
-                return outcome;
+                team = await _context.Teams
+                    .Include(t => t.Members)
+                    .Include(t => t.CurrentRound)
+                    .Include(t => t.Category)
+                        .ThenInclude(c => c.Event)
+                    .FirstOrDefaultAsync(t => t.TeamId == teamId);
+                return team == null ? ServiceResult.NotFound("Team not found.") : await change(team);
             });
 
             if (result.Outcome == ServiceOutcome.Ok)
+            {
+                var (title, message) = notice(team!);
                 await AfterCommit.NotifyAsync(_context, _logger, () => _notificationService.CreateForUsersAsync(
-                    team!.Members.Select(m => m.UserId),
-                    "Team approved",
-                    $"Team {team.TeamName} has been approved.",
-                    "team"));
+                    team!.Members.Select(m => m.UserId), title, message, "team"));
+            }
 
             return result;
         }
 
-        private async Task<(ServiceResult Result, Team? Team)> TryApproveTeamAsync(Guid? actorUserId, Guid teamId)
+        public Task<ServiceResult> ApproveTeamAsync(Guid? actorUserId, Guid teamId) => ChangeTeamAsync(
+            teamId,
+            team => TryApproveTeamAsync(actorUserId, team),
+            team => ("Team approved", $"Team {team.TeamName} has been approved."));
+
+        private async Task<ServiceResult> TryApproveTeamAsync(Guid? actorUserId, Team team)
         {
-            var team = await _context.Teams
-                .Include(t => t.Members)
-                .Include(t => t.CurrentRound)
-                .FirstOrDefaultAsync(t => t.TeamId == teamId);
-
-            if (team == null)
-                return (ServiceResult.NotFound("Team not found."), null);
-
-            if (team.Status == TeamStatus.Rejected || team.Status == TeamStatus.Eliminated)
-                return (ServiceResult.BadRequest("Cannot approve a team that has been rejected or eliminated."), null);
+            // Approving a champion or an eliminated team would undo its result.
+            if (team.Status != TeamStatus.Pending)
+                return ServiceResult.BadRequest("Only a team that is waiting for approval can be approved.");
 
             if (team.CurrentRound?.IsCompleted == true)
-                return (ServiceResult.BadRequest(
-                    $"{team.CurrentRound.RoundName} has already closed, so this team can no longer take part."), null);
+                return ServiceResult.BadRequest(
+                    $"{team.CurrentRound.RoundName} has already closed, so this team can no longer take part.");
 
-            if (team.Members.Count < 3 || team.Members.Count > 5)
-                return (ServiceResult.BadRequest("Team must have 3 to 5 members before approval."), null);
+            var over = EventRules.RefuseIfOver(team.Category.Event.Status);
+            if (over != null)
+                return over;
+
+            if (team.Members.Count is < EventRules.MinTeamSize or > EventRules.MaxTeamSize)
+                return ServiceResult.BadRequest("Team must have 3 to 5 members before approval.");
 
             team.Status = TeamStatus.Approved;
 
@@ -121,26 +130,26 @@ namespace SEAL.NET.Services.Implementations
                 team.TeamId.ToString(),
                 $"Approved team {team.TeamName}.");
 
-            return (ServiceResult.OkMessage("Team approved successfully."), team);
+            return ServiceResult.OkMessage("Team approved successfully.");
         }
 
-        public async Task<ServiceResult> RejectTeamAsync(Guid? actorUserId, Guid teamId)
-        {
-            var team = await _context.Teams
-                .Include(t => t.Members)
-                .FirstOrDefaultAsync(t => t.TeamId == teamId);
+        public Task<ServiceResult> RejectTeamAsync(Guid? actorUserId, Guid teamId) => ChangeTeamAsync(
+            teamId,
+            team => TryRejectTeamAsync(actorUserId, team),
+            team => ("Team rejected", $"Team {team.TeamName} was rejected."));
 
-            if (team == null)
-                return ServiceResult.NotFound("Team not found.");
+        private async Task<ServiceResult> TryRejectTeamAsync(Guid? actorUserId, Team team)
+        {
+            var over = EventRules.RefuseIfOver(team.Category.Event.Status);
+            if (over != null)
+                return over;
+
+            if (team.Status != TeamStatus.Pending && !EventRules.Competing.Contains(team.Status))
+                return ServiceResult.BadRequest("This team is no longer taking part.");
 
             team.Status = TeamStatus.Rejected;
 
             await _context.SaveChangesAsync();
-            await _notificationService.CreateForUsersAsync(
-                team.Members.Select(m => m.UserId),
-                "Team rejected",
-                $"Team {team.TeamName} was rejected.",
-                "team");
             await _auditLogService.LogAsync(
                 actorUserId,
                 "reject_team",
@@ -151,23 +160,22 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.OkMessage("Team rejected successfully.");
         }
 
-        public async Task<ServiceResult> EliminateTeamAsync(Guid? actorUserId, Guid teamId, EliminateTeamRequest request)
-        {
-            var team = await _context.Teams
-                .Include(t => t.Category)
-                .Include(t => t.CurrentRound)
-                .Include(t => t.Members)
-                .FirstOrDefaultAsync(t => t.TeamId == teamId);
+        public Task<ServiceResult> EliminateTeamAsync(Guid? actorUserId, Guid teamId, EliminateTeamRequest request) => ChangeTeamAsync(
+            teamId,
+            team => TryEliminateTeamAsync(actorUserId, team, request),
+            team => ("Team eliminated", $"Team {team.TeamName} was eliminated. Reason: {request.Reason}"));
 
-            if (team == null)
-                return ServiceResult.NotFound("Team not found.");
+        private async Task<ServiceResult> TryEliminateTeamAsync(Guid? actorUserId, Team team, EliminateTeamRequest request)
+        {
+            // Its rank and prize would stay behind, and the teams below it would not move up.
+            var over = EventRules.RefuseIfOver(team.Category.Event.Status);
+            if (over != null)
+                return over;
 
             if (team.Status == TeamStatus.Eliminated)
                 return ServiceResult.BadRequest("Team is already eliminated.");
 
-            if (team.Status != TeamStatus.Approved &&
-                team.Status != TeamStatus.Active &&
-                team.Status != TeamStatus.Champion)
+            if (!EventRules.Competing.Contains(team.Status))
                 return ServiceResult.BadRequest("Only an approved team that is still in the competition can be eliminated.");
 
             team.Status = TeamStatus.Eliminated;
@@ -175,11 +183,6 @@ namespace SEAL.NET.Services.Implementations
             team.EliminatedAt = DateTime.UtcNow;
 
             await _context.SaveChangesAsync();
-            await _notificationService.CreateForUsersAsync(
-                team.Members.Select(m => m.UserId),
-                "Team eliminated",
-                $"Team {team.TeamName} was eliminated. Reason: {request.Reason}",
-                "team");
             await _auditLogService.LogAsync(
                 actorUserId,
                 "eliminate_team",

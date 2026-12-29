@@ -1,21 +1,19 @@
 import { Users } from "lucide-react";
-import type { DashboardTeamSummary, InvitationResponse } from "./dashboardTypes";
+import type { InvitationResponse } from "./dashboardTypes";
 
 interface PendingInvitesBannerProps {
   invites: InvitationResponse[];
-  myTeam: DashboardTeamSummary | null;
-  currentUserId: string | null;
   onAccept: (id: string, teamName: string) => void;
   onDecline: (id: string) => void;
 }
 
-export default function PendingInvitesBanner({ invites, myTeam, currentUserId, onAccept, onDecline }: PendingInvitesBannerProps) {
+export default function PendingInvitesBanner({ invites, onAccept, onDecline }: PendingInvitesBannerProps) {
   if (invites.length === 0) return null;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "1rem", marginBottom: "2rem" }}>
       {invites.map((invite) => {
-        const isJoinRequest = myTeam && myTeam.teamId === invite.teamId && myTeam.leaderId === currentUserId;
+        const { isJoinRequest } = invite;
         return (
           <div
             key={invite.id}
@@ -50,7 +48,7 @@ export default function PendingInvitesBanner({ invites, myTeam, currentUserId, o
                 <p style={{ margin: "0.2rem 0 0", color: "var(--color-text-3)", fontSize: "0.9rem" }}>
                   <strong style={{ color: "var(--color-primary-2)", fontWeight: 800 }}>{invite.inviterUserName}</strong>{" "}
                   {isJoinRequest ? (
-                    "has requested to join your team"
+                    <>has requested to join your team <strong style={{ color: "var(--color-primary-2)", fontWeight: 800 }}>{invite.teamName}</strong></>
                   ) : (
                     <>has invited you to join team <strong style={{ color: "var(--color-primary-2)", fontWeight: 800 }}>{invite.teamName}</strong></>
                   )}

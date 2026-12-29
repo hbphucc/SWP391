@@ -50,7 +50,7 @@ public sealed class SaveGate : SaveChangesInterceptor
         await using (db) return await request(db);
     }
 
-    private static async Task UntilWaitingOrDoneAsync(PostgresFixture postgres, Task request)
+    public static async Task UntilWaitingOrDoneAsync(PostgresFixture postgres, Task request)
     {
         await using var db = postgres.CreateContext();
         using var limit = new CancellationTokenSource(GiveUpAfter);

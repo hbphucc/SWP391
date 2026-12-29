@@ -16,8 +16,7 @@ namespace SEAL.NET.DTOs.Team
 
         /// <summary>
         /// Optional mentor selected at team-creation time. When set, the mentor is
-        /// assigned in the same SaveChanges as the team itself — no separate call to
-        /// /teams/my-team/mentor needed. Leave null to defer mentor selection.
+        /// assigned in the same SaveChanges as the team itself. Leave null to defer mentor selection.
         /// </summary>
         public Guid? MentorId { get; set; }
     }

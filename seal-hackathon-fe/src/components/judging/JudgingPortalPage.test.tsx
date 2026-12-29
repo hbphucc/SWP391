@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import { fakeApi, renderPage } from "@/test/helpers";
@@ -53,4 +53,23 @@ test("An event's count and its percentage agree when a closed round was missed",
   renderPage(<JudgingPortalPage />);
 
   expect(await screen.findByText("1/1 scored")).toBeInTheDocument();
+});
+
+test("A removal request that was cancelled meanwhile disappears when the judge answers it", async () => {
+  nav.search = "tab=queue";
+  let open = [{ kickRequestId: "k1", teamName: "Team", userName: "Lan", userEmail: "lan@example.com", reason: "x", requestedAt: "2027-01-01T00:00:00Z" }];
+  fakeApi({
+    "GET /judge/dashboard": { body: { stats: {}, events: [] } },
+    "GET /judge/kick-requests": () => ({ body: open }),
+    "GET /judge/teams": { body: [] },
+    "POST /judge/kick-requests/k1/approve": () => {
+      open = [];
+      return { status: 400, body: { message: "Kick request has already been resolved." } };
+    },
+  });
+  renderPage(<JudgingPortalPage />);
+
+  await userEvent.click(await screen.findByRole("button", { name: "Approve Kick" }));
+  expect(await screen.findByText("Kick request has already been resolved.")).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByText("Request to Kick: Lan")).not.toBeInTheDocument());
 });

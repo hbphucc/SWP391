@@ -772,9 +772,10 @@ namespace SEAL.NET.Migrations
 
                     b.HasKey("RoundId");
 
-                    b.HasIndex("EventId");
-
                     b.HasIndex("PromptDocumentId");
+
+                    b.HasIndex("EventId", "RoundOrder")
+                        .IsUnique();
 
                     b.ToTable("Rounds");
                 });
@@ -843,6 +844,9 @@ namespace SEAL.NET.Migrations
                     b.Property<Guid>("SubmissionId")
                         .HasColumnType("uuid");
 
+                    b.Property<int>("SubmissionRevision")
+                        .HasColumnType("integer");
+
                     b.HasKey("ScoreId");
 
                     b.HasIndex("CriteriaId");
@@ -873,6 +877,9 @@ namespace SEAL.NET.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
 
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
                     b.Property<Guid>("RoundId")
                         .HasColumnType("uuid");
 
@@ -894,7 +901,8 @@ namespace SEAL.NET.Migrations
 
                     b.HasIndex("RoundId");
 
-                    b.HasIndex("TeamId");
+                    b.HasIndex("TeamId", "RoundId")
+                        .IsUnique();
 
                     b.ToTable("Submissions");
                 });
@@ -1010,6 +1018,9 @@ namespace SEAL.NET.Migrations
                     b.Property<Guid>("InviterUserId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid>("JoiningUserId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Message")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
@@ -1029,7 +1040,7 @@ namespace SEAL.NET.Migrations
 
                     b.HasIndex("InviterUserId");
 
-                    b.HasIndex("TeamId", "InviteeUserId")
+                    b.HasIndex("TeamId", "JoiningUserId")
                         .IsUnique()
                         .HasFilter("\"Status\" = 0");
 

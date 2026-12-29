@@ -28,21 +28,9 @@ namespace SEAL.NET.Services.Implementations
 
         private sealed record AuditEntry(string Action, string EntityType, string EntityId, string Description);
 
-        /// <summary>
-        /// Holds the submission, so a judge with the form open twice saves one after the
-        /// other and a late draft cannot overwrite a mark that was just locked. Shares the
-        /// round, so judges do not block each other there but closing it waits for them.
-        /// </summary>
-        private static FormattableString LockForScoring(Guid submissionId) =>
-            $"""
-            SELECT 1 FROM "Submissions" s JOIN "Rounds" r ON r."RoundId" = s."RoundId"
-            WHERE s."SubmissionId" = {submissionId}
-            FOR NO KEY UPDATE OF s FOR SHARE OF r
-            """;
-
         public async Task<ServiceResult> SubmitScoreAsync(Guid judgeId, CreateScoreRequest request)
         {
-            return await LockedTransaction.RunAsync(_context, _logger, LockForScoring(request.SubmissionId), async () =>
+            return await LockedTransaction.RunAsync(_context, _logger, EventLock.ToScore(request.SubmissionId), async () =>
             {
                 var (outcome, audit) = await TrySubmitScoreAsync(judgeId, request);
                 // In the same transaction, so a score never exists without its audit entry.
@@ -58,6 +46,7 @@ namespace SEAL.NET.Services.Implementations
             var submission = await _context.Submissions
                 .Include(s => s.Team)
                 .Include(s => s.Round)
+                    .ThenInclude(r => r!.Event)
                 .FirstOrDefaultAsync(s => s.SubmissionId == request.SubmissionId);
 
             if (submission == null)
@@ -65,6 +54,10 @@ namespace SEAL.NET.Services.Implementations
 
             if (submission.Round!.IsCompleted)
                 return (ServiceResult.BadRequest("This round is closed, so its scores can no longer change."), null);
+
+            var notOngoing = EventRules.RefuseUnlessOngoing(submission.Round.Event.Status);
+            if (notOngoing != null)
+                return (notOngoing, null);
 
             var criteria = await _context.Criteria
                 .FirstOrDefaultAsync(c =>
@@ -100,6 +93,10 @@ namespace SEAL.NET.Services.Implementations
             if (existingScoresForJudge.Any(s => s.IsLocked))
                 return (ServiceResult.BadRequest("Scores have already been finalized and cannot be edited."), null);
 
+            var changed = RefuseIfChanged(submission, request.SubmissionRevision);
+            if (changed != null)
+                return (changed, null);
+
             var existingScore = existingScoresForJudge.FirstOrDefault(s =>
                 s.CriteriaId == request.CriteriaId);
 
@@ -108,6 +105,7 @@ namespace SEAL.NET.Services.Implementations
                 existingScore.ScoreValue = request.ScoreValue;
                 existingScore.Comment = request.Comment;
                 existingScore.CreatedAt = DateTime.UtcNow;
+                existingScore.SubmissionRevision = submission.Revision;
 
                 await _context.SaveChangesAsync();
                 return (ServiceResult.OkMessage("Score updated successfully."), new AuditEntry(
@@ -120,6 +118,7 @@ namespace SEAL.NET.Services.Implementations
                 SubmissionId = request.SubmissionId,
                 JudgeId = judgeId,
                 CriteriaId = request.CriteriaId,
+                SubmissionRevision = submission.Revision,
                 ScoreValue = request.ScoreValue,
                 Comment = request.Comment
             };
@@ -130,6 +129,15 @@ namespace SEAL.NET.Services.Implementations
                 "submit_score", "Score", score.ScoreId.ToString(),
                 $"Submitted score for team '{submission.Team?.TeamName}' in round '{submission.Round?.RoundName}'."));
         }
+
+        /// <summary>
+        /// The caller holds the submission's row, so it cannot change between this check and
+        /// the commit. A draft is refused too, or it would mark a project the judge has not seen.
+        /// </summary>
+        private static ServiceResult? RefuseIfChanged(Submission submission, int seenRevision) =>
+            submission.Revision == seenRevision
+                ? null
+                : ServiceResult.Conflict("SubmissionChanged", "This submission has changed. Reload it before scoring.");
 
         public async Task<ServiceResult> GetMyAssignedSubmissionsAsync(Guid judgeId)
         {
@@ -216,6 +224,8 @@ namespace SEAL.NET.Services.Implementations
                 DemoUrl = submission.DemoUrl,
                 SlideUrl = submission.SlideUrl,
                 SubmittedAt = submission.SubmittedAt,
+                SubmissionRevision = submission.Revision,
+                HasOutdatedDraft = existingScores.Any(s => !s.IsLocked && s.SubmissionRevision != submission.Revision),
                 IsLocked = isLocked,
                 Team = new EvaluationTeamDto
                 {
@@ -255,7 +265,8 @@ namespace SEAL.NET.Services.Implementations
                     else
                     {
                         var existing = scoresForCrit.FirstOrDefault(s => s.JudgeId == judgeId);
-                        scoreValue = existing?.ScoreValue;
+                        if (existing != null && (existing.IsLocked || existing.SubmissionRevision == submission.Revision))
+                            scoreValue = existing.ScoreValue;
                         comment = existing?.Comment;
                     }
 
@@ -281,7 +292,7 @@ namespace SEAL.NET.Services.Implementations
                 return ServiceResult.Forbidden();
 
             Submission? submission = null;
-            var result = await LockedTransaction.RunAsync(_context, _logger, LockForScoring(request.SubmissionId), async () =>
+            var result = await LockedTransaction.RunAsync(_context, _logger, EventLock.ToScore(request.SubmissionId), async () =>
             {
                 (var outcome, submission) = await TrySaveEvaluationAsync(judgeId, request);
                 // In the same transaction, so a score never exists without its audit entry.
@@ -303,6 +314,7 @@ namespace SEAL.NET.Services.Implementations
                 .Include(s => s.Team)
                     .ThenInclude(t => t!.Members)
                 .Include(s => s.Round)
+                    .ThenInclude(r => r!.Event)
                 .FirstOrDefaultAsync(s => s.SubmissionId == request.SubmissionId);
 
             if (submission == null)
@@ -310,6 +322,10 @@ namespace SEAL.NET.Services.Implementations
 
             if (submission.Round!.IsCompleted)
                 return (ServiceResult.BadRequest("This round is closed, so its scores can no longer change."), null);
+
+            var notOngoing = EventRules.RefuseUnlessOngoing(submission.Round.Event.Status);
+            if (notOngoing != null)
+                return (notOngoing, null);
 
             var isAssigned = await _context.JudgeAssignments.AnyAsync(a =>
                 a.JudgeId == judgeId &&
@@ -330,6 +346,10 @@ namespace SEAL.NET.Services.Implementations
 
             if (existingScores.Any(s => s.IsLocked))
                 return (ServiceResult.BadRequest("Scores have already been finalized and cannot be edited."), null);
+
+            var changed = RefuseIfChanged(submission, request.SubmissionRevision);
+            if (changed != null)
+                return (changed, null);
 
             // Load criteria for this round to validate score ranges
             var roundCriteria = await _context.Criteria
@@ -352,13 +372,23 @@ namespace SEAL.NET.Services.Implementations
 
             if (request.Finalize)
             {
+                // The team may still change its links, and the score would then be for something else.
+                if (DateTime.UtcNow <= submission.Round.SubmissionDeadline)
+                    return (ServiceResult.Conflict(
+                        "SubmissionsOpen",
+                        "Teams can still change their project until the submission deadline. Save a draft for now and finalize it afterwards."), null);
+
                 // Locking now would leave the judge unable to score criteria added later.
                 if (!ScoreRules.CanGivePoints(roundCriteria))
                     return (ServiceResult.BadRequest("This round has no criteria that give points yet, so scores cannot be finalized."), null);
 
-                // A missing mark would silently count as zero once locked.
+                // A missing mark would silently count as zero once locked. A draft mark for an
+                // earlier revision is as good as missing.
                 var scored = distinctScores.Select(s => s.CriteriaId)
-                    .Concat(existingScores.Select(s => s.CriteriaId)).ToHashSet();
+                    .Concat(existingScores
+                        .Where(s => s.SubmissionRevision == submission.Revision)
+                        .Select(s => s.CriteriaId))
+                    .ToHashSet();
                 var missing = roundCriteria.Where(c => !scored.Contains(c.CriteriaId)).Select(c => c.CriteriaName).ToList();
                 if (missing.Count > 0)
                     return (ServiceResult.BadRequest($"Score every criterion before finalizing. Missing: {string.Join(", ", missing)}."), null);
@@ -377,6 +407,7 @@ namespace SEAL.NET.Services.Implementations
                     existing.ScoreValue = item.ScoreValue;
                     existing.Comment = item.Comment;
                     existing.CreatedAt = DateTime.UtcNow;
+                    existing.SubmissionRevision = submission.Revision;
                 }
                 else
                 {
@@ -385,6 +416,7 @@ namespace SEAL.NET.Services.Implementations
                         SubmissionId = request.SubmissionId,
                         JudgeId = judgeId,
                         CriteriaId = item.CriteriaId,
+                        SubmissionRevision = submission.Revision,
                         ScoreValue = item.ScoreValue,
                         Comment = item.Comment,
                         IsLocked = request.Finalize

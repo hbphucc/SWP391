@@ -100,8 +100,8 @@ export function useAdminEventsData() {
     setEditingTime(true);
   };
 
-  // Once the event StartDate has passed the backend rejects any change to
-  // RegistrationEndDate; surface that here so admins see it before submitting.
+  // Once the event is running the backend rejects any change to its start and
+  // to RegistrationEndDate; surface that here so admins see it before submitting.
   const eventHasStarted = selectedEvent
     ? selectedEvent.status === "Ongoing" || selectedEvent.status === "Completed"
     : false;
@@ -112,13 +112,12 @@ export function useAdminEventsData() {
     const chainError = validateDateChain(editForm);
     if (chainError) { message.error(chainError); return; }
 
-    // Honors the post-submission lock: once submissions exist we keep the
-    // persisted StartDate. The backend rejects mismatches anyway, but this
-    // produces a clearer message and avoids an unnecessary round-trip.
-    const startDate = selectedEvent.hasSubmissions ? selectedEvent.startDate : toApiDate(editForm.startDate)!;
+    // Locked dates go back exactly as stored. The form only has whole minutes, so
+    // sending its value could look like a change and be refused.
+    const startDate = eventHasStarted || selectedEvent.hasSubmissions ? selectedEvent.startDate : toApiDate(editForm.startDate)!;
     const endDate = toApiDate(editForm.endDate)!;
     const registrationStartDate = toApiDate(editForm.registrationStartDate)!;
-    const eventHasStartedAtSubmit = Date.parse(selectedEvent.startDate) <= Date.now();
+    const eventHasStartedAtSubmit = eventHasStarted || Date.parse(selectedEvent.startDate) <= Date.now();
     const registrationEndDate = eventHasStartedAtSubmit
       ? selectedEvent.registrationEndDate
       : toApiDate(editForm.registrationEndDate)!;
@@ -129,7 +128,10 @@ export function useAdminEventsData() {
         method: "PUT",
         body: JSON.stringify({
           eventName: selectedEvent.eventName,
+          // Whatever is left out here is erased.
           description: selectedEvent.description ?? null,
+          posterUrl: selectedEvent.posterUrl ?? null,
+          winnerImageUrl: selectedEvent.winnerImageUrl ?? null,
           registrationStartDate,
           registrationEndDate,
           startDate,
@@ -233,8 +235,8 @@ export function useAdminEventsData() {
           roundOrder: round.hasSubmissions ? round.roundOrder : roundOrder,
           maxTeamsAdvancing: round.hasSubmissions ? round.maxTeamsAdvancing : maxTeamsAdvancing,
           passThreshold: round.hasSubmissions ? round.passThreshold ?? null : passThreshold,
-          isCalibration: roundEditForm.isCalibration,
-          promptDocumentId: roundEditForm.promptDocumentId || null,
+          isCalibration: round.hasSubmissions ? round.isCalibration ?? false : roundEditForm.isCalibration,
+          promptDocumentId: (round.hasSubmissions ? round.promptDocumentId : roundEditForm.promptDocumentId) || null,
         }),
       });
       message.success("Round updated successfully.");
@@ -251,7 +253,7 @@ export function useAdminEventsData() {
     if (!selectedEvent) return;
     const confirmed = await confirmAsync(
       `Delete "${round.roundName}"?`,
-      "Its submissions, scores, criteria, and judge assignments will also be permanently deleted.",
+      "Its criteria and judge assignments will also be permanently deleted. Teams in it move to the next open round.",
     );
     if (!confirmed) return;
 
@@ -338,7 +340,10 @@ export function useAdminEventsData() {
   };
 
   const handleCompleteEvent = async (id: string) => {
-    if (!await confirmAsync("Complete this event?")) return;
+    if (!await confirmAsync(
+      "Complete this event without results?",
+      "Only possible when no team is still competing. To rank the teams and award prizes, close the final round instead, which also ends the event.",
+    )) return;
     setUpdatingEvent(true);
     try {
       await apiRequest(`/Events/${id}/complete`, { method: "POST" });

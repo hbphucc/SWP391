@@ -1,10 +1,11 @@
 import { Search, Filter, UserPlus, GraduationCap, Clock } from "lucide-react";
 import { Spin, Empty } from "antd";
 import { DEVELOPER_ROLES } from "@/lib/developerProfile";
-import type { TeamData, UserData, FreeAgentOrSuggestion, RecruitingTeam } from "./useMatchmakingData";
+import type { UserData, FreeAgentOrSuggestion, RecruitingTeam } from "./useMatchmakingData";
+import type { TeamDto } from "@/components/team/teamTypes";
 
 interface SuggestionsTabProps {
-  myTeam: TeamData | null;
+  myTeam: TeamDto | null;
   currentUser: UserData | null;
   searchQuery: string;
   setSearchQuery: (v: string) => void;

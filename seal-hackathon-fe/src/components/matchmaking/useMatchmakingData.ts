@@ -2,32 +2,13 @@ import { useState, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
 import { apiRequest, fetchCurrentUser } from "@/lib/api";
+import { useMyTeams } from "@/components/team/useMyTeams";
 
 export interface UserData {
   id: string;
   email: string;
   fullName: string;
   roles: string[];
-}
-
-interface TeamMemberData {
-  userId: string;
-  fullName: string;
-  email: string;
-  studentCode?: string | null;
-  role: string;
-}
-
-export interface TeamData {
-  teamId: string;
-  teamName: string;
-  status: string;
-  leaderId: string;
-  category: {
-    categoryId: string;
-    categoryName: string;
-  };
-  members: TeamMemberData[];
 }
 
 export interface FreeAgentOrSuggestion {
@@ -46,6 +27,8 @@ export interface InvitationResponse {
   id: string;
   teamId: string;
   teamName: string;
+  /** Someone asking to join the team, rather than the team inviting them. */
+  isJoinRequest: boolean;
   inviterUserId: string;
   inviterUserName: string;
   inviteeUserId: string;
@@ -96,24 +79,22 @@ export function useMatchmakingData() {
   });
   const currentUser = currentUserQuery.data ?? null;
 
-  // "No team" is an expected 404 — don't retry it.
-  const myTeamQuery = useQuery({
-    queryKey: ["my-team"],
-    queryFn: () => apiRequest<TeamData>("/teams/my-team"),
-    retry: false,
-  });
-  const myTeam = myTeamQuery.data ?? null;
+  // A team whose event is over looks for nobody, and its members are free to join another one.
+  const { teams: allTeams, team: selectedTeam, isLoading: loadingTeams } = useMyTeams();
+  const myTeams = allTeams.filter((team) => team.eventStatus !== "Completed" && team.eventStatus !== "Cancelled");
+  const myTeam = myTeams.find((team) => team.teamId === selectedTeam?.teamId) ?? myTeams[0] ?? null;
 
-  const loading = currentUserQuery.isLoading || myTeamQuery.isLoading;
+  const loading = currentUserQuery.isLoading || loadingTeams;
 
   const suggestionsQuery = useQuery({
-    queryKey: ["matchmaking-suggestions", debouncedSearch, debouncedSkill],
+    queryKey: ["matchmaking-suggestions", myTeam?.teamId, debouncedSearch, debouncedSkill],
     queryFn: () =>
       debouncedSearch || debouncedSkill
         ? apiRequest<FreeAgentOrSuggestion[]>(
-            `/users/free-agents?search=${encodeURIComponent(debouncedSearch)}&role=${encodeURIComponent(debouncedSkill)}`,
+            // With the track, people whose only team is in another event count as free, as in the suggestions.
+            `/users/free-agents?categoryId=${myTeam?.category.categoryId}&search=${encodeURIComponent(debouncedSearch)}&role=${encodeURIComponent(debouncedSkill)}`,
           )
-        : apiRequest<FreeAgentOrSuggestion[]>("/matchmaking/suggestions"),
+        : apiRequest<FreeAgentOrSuggestion[]>(`/matchmaking/suggestions?teamId=${myTeam?.teamId}`),
     enabled: activeTab === "suggestions" && !!myTeam,
   });
   const suggestions = suggestionsQuery.data ?? [];
@@ -194,6 +175,7 @@ export function useMatchmakingData() {
       await apiRequest("/teams/invitations", {
         method: "POST",
         body: JSON.stringify({
+          teamId: myTeam.teamId,
           inviteeUserId: targetUser.id,
           message: `Hi ${targetUser.name}, we'd love to have you join our team and work on this project together!`
         })
@@ -227,7 +209,7 @@ export function useMatchmakingData() {
     try {
       await apiRequest(`/teams/invitations/${id}/accept`, { method: "POST" });
       message.success("You have successfully joined the team!");
-      await queryClient.invalidateQueries({ queryKey: ["my-team"] });
+      await queryClient.invalidateQueries({ queryKey: ["my-teams"] });
       void queryClient.invalidateQueries({ queryKey: ["team-invitations-received-all"] });
     } catch (err) {
       message.error(err instanceof Error ? err.message : "Failed to join team.");
@@ -251,7 +233,7 @@ export function useMatchmakingData() {
   };
 
   return {
-    currentUser, myTeam, loading,
+    currentUser, myTeams, myTeam, loading,
     activeTab, setActiveTab,
     recruitingTeams, loadingRecruiting,
     suggestions, loadingSuggestions, searchQuery, setSearchQuery, skillFilter, setSkillFilter,

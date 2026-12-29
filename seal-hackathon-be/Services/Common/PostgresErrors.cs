@@ -10,9 +10,6 @@ namespace SEAL.NET.Services.Common
         /// </summary>
         public static bool IsSerializationFailure(Exception ex) => HasSqlState(ex, "40001", "40P01");
 
-        /// <summary>True when a unique index refused the row (23505).</summary>
-        public static bool IsUniqueViolation(Exception ex) => HasSqlState(ex, "23505");
-
         private static bool HasSqlState(Exception ex, params string[] states)
         {
             for (Exception? inner = ex; inner != null; inner = inner.InnerException)

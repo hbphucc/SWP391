@@ -6,6 +6,8 @@ namespace SEAL.NET.DTOs.Team
 {
     public class CreateInvitationRequest
     {
+        /// <summary>The team that invites. A user can be in one team per event.</summary>
+        public Guid TeamId { get; set; }
         public Guid? InviteeUserId { get; set; }
         [MaxLength(256)]
         public string? StudentCodeOrEmail { get; set; }
@@ -18,6 +20,8 @@ namespace SEAL.NET.DTOs.Team
         public Guid Id { get; set; }
         public Guid TeamId { get; set; }
         public string TeamName { get; set; } = string.Empty;
+        /// <summary>Someone asking to join the team, rather than the team inviting them.</summary>
+        public bool IsJoinRequest { get; set; }
         public Guid InviterUserId { get; set; }
         public string InviterUserName { get; set; } = string.Empty;
         public Guid InviteeUserId { get; set; }
