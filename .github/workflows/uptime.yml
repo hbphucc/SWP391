@@ -1,0 +1,27 @@
+name: Uptime
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+# Two at once could both open an issue.
+concurrency: uptime
+
+jobs:
+  check:
+    name: The site answers
+    # Copies of the repository have no reason to watch this site.
+    if: github.repository == 'hbphucc/SWP391'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: monitoring/uptime.sh https://swp-391-kappa.vercel.app https://swp391-pjkw.onrender.com/health
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
