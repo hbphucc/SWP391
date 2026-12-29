@@ -24,11 +24,19 @@ problem() {
   fi
 }
 
-for ((try = 1; ; try++)); do
-  report=$(for address in "$@"; do problem "$address"; done)
-  if [ -z "$report" ] || [ "$try" -ge "$tries" ]; then break; fi
-  sleep "$pause"
-done
+# Prints the last problem of an address that fails every try. Each has its own tries, so two that
+# fail in turns are not an outage.
+outage() {
+  local try found
+  for ((try = 1; try <= tries; try++)); do
+    if [ "$try" -gt 1 ]; then sleep "$pause"; fi
+    found=$(problem "$1")
+    if [ -z "$found" ]; then return; fi
+  done
+  echo "$found"
+}
+
+report=$(for address in "$@"; do outage "$address"; done)
 
 # Anybody can open an issue with this title, so only the workflow's own count.
 issue=$(gh issue list --state open --author "app/github-actions" --search "in:title \"$title\"" --json number --jq '.[0].number // empty')

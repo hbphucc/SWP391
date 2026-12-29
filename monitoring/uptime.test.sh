@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 python3 - <<'PYTHON' &
-import socket, threading, time
+import collections, socket, threading, time
 
 HEAD = "HTTP/1.1 "
 ANSWERS = {
@@ -15,13 +15,15 @@ ANSWERS = {
     "/hangs": HEAD + "200 OK\r\nContent-Length: 9\r\n\r\nhalf",
     "/cut-short": HEAD + "200 OK\r\nContent-Length: 9\r\n\r\nhalf",
 }
-seen = set()
+asked = collections.Counter()
 
 def answer(client):
     path = client.recv(4096).decode().split()[1]
-    if path == "/works-again":
-        path = "/works" if path in seen else "/broken"
-        seen.add("/works-again")
+    asked[path] += 1
+    if path.startswith("/recovers"):
+        path = "/broken" if asked[path] == 1 else "/works"
+    elif path == "/breaks":
+        path = "/works" if asked[path] == 1 else "/broken"
     client.sendall(ANSWERS[path].encode())
     if path == "/hangs":
         time.sleep(5)
@@ -54,9 +56,11 @@ expect() {
 expect /works "" "Everything answers."
 expect /works 7 $'Everything answers.\n[close issue]'
 expect /early-hints "" "Everything answers."
-expect /works-again "" "Everything answers."
+expect /recovers "" "Everything answers."
+expect "/recovers-too /breaks" "" "Everything answers."
 expect /broken "" $'/broken answered 500.\n[create issue]'
 expect "/works /broken" 7 "/broken answered 500."
+expect "/broken /hangs" 7 $'/broken answered 500.\n/hangs did not answer in full (curl error 28).'
 expect /asleep "" $'/asleep is asleep, and the host asks for a browser before it wakes it. Open the address once.\n[create issue]'
 expect /hangs 7 "/hangs did not answer in full (curl error 28)."
 expect /cut-short 7 "/cut-short did not answer in full (curl error 18)."
