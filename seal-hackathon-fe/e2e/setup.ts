@@ -3,8 +3,9 @@ import { randomBytes } from "node:crypto";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 
+// Named here, because COMPOSE_PROJECT_NAME would win over the file, and "down" would remove that project.
 const compose = (args: string[], output: number | "ignore" = "ignore") =>
-  execFileSync("docker", ["compose", "-f", join(__dirname, "compose.yml"), ...args], {
+  execFileSync("docker", ["compose", "-p", "seal-e2e", "-f", join(__dirname, "compose.yml"), ...args], {
     stdio: ["ignore", output, "inherit"],
   });
 
