@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using SEAL.NET.Services.Interfaces;
 using SEAL.NET.Tests.Support;
 
@@ -88,6 +89,25 @@ public sealed class OperationsTests(PostgresFixture postgres)
         Assert.Contains("http_request_duration_seconds_count{code=\"401\"", metrics);
         Assert.Contains("/{id:guid}/download", metrics);
         Assert.DoesNotContain($"{Guid.Empty}", metrics);
+    }
+
+    [Fact]
+    public async Task Metrics_show_the_database_without_saying_where_it_is()
+    {
+        var address = await postgres.CreateDatabaseAsync();
+        await using var api = new ApiFactory(address, builder => builder.UseSetting("Metrics:Token", "scrape-me"));
+        var client = api.CreateBrowser();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "scrape-me");
+        await client.GetStringAsync("/metrics"); // listening starts with the first one
+        (await client.GetAsync("/api/events")).EnsureSuccessStatusCode();
+
+        var metrics = await client.GetStringAsync("/metrics");
+
+        var database = metrics.Split('\n').Where(line => line.Contains("db_client") && !line.StartsWith('#')).ToList();
+        foreach (var name in new[] { "commands_duration_bucket", "connections_usage", "connections_max" })
+            Assert.Contains(database, line => line.Contains(name) && line.Contains("pool_name=\"seal\""));
+        // The other tests' own connections are counted too, so look for this database only.
+        Assert.DoesNotContain(new NpgsqlConnectionStringBuilder(address).Database!, metrics);
     }
 
     [Fact]

@@ -106,5 +106,5 @@ Lists that keep growing (users, audit log, notifications) are paged and filtered
 - Uploaded files are stored in the database. That is simple to back up, but would not suit large files.
 - The request limit is counted in memory, so it applies per server. Running several servers would need a shared counter.
 - Tables are created and updated when the API starts. With several servers this should be a separate deployment step.
-- Metrics are available, but nothing collects them yet.
+- Metrics are collected only while the [dashboard](OPERATIONS.md) is running, and its alerts are not sent anywhere.
 - The free hosting plan sleeps when idle, so the first request can take up to a minute.

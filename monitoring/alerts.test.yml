@@ -1,0 +1,93 @@
+# promtool test rules alerts.test.yml
+rule_files: [alerts.yml]
+evaluation_interval: 15s
+
+tests:
+  - name: A backend that stops answering is reported, a restart is not
+    interval: 15s
+    input_series:
+      - series: up{job="seal", instance="a"}
+        values: "1x20 0x4 1x20 0x20"
+    alert_rule_test:
+      - { eval_time: 6m, alertname: BackendDown }
+      - eval_time: 15m
+        alertname: BackendDown
+        exp_alerts:
+          - exp_labels: { job: seal, instance: a }
+            exp_annotations: { summary: "The backend does not answer, or refuses the metrics token." }
+
+  - name: One request in ten failing is reported
+    interval: 15s
+    input_series:
+      - series: http_request_duration_seconds_count{code="200"}
+        values: "0+9x60"
+      - series: http_request_duration_seconds_count{code="500"}
+        values: "0+1x60"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ManyErrors
+        exp_alerts:
+          - exp_annotations: { summary: "More than 5% of requests fail." }
+
+  - name: Health checks do not hide failing requests, and are not visitors
+    interval: 15s
+    input_series:
+      - series: http_request_duration_seconds_count{code="200", endpoint="api/events"}
+        values: "0x40 0+92x40"
+      - series: http_request_duration_seconds_count{code="500", endpoint="api/events"}
+        values: "0x40 0+8x40"
+      - series: http_request_duration_seconds_count{code="200", endpoint="/health"}
+        values: "0+100x80"
+      - series: http_request_duration_seconds_count{code="503", endpoint="/health"}
+        values: "0+20x40 800x40"
+    alert_rule_test:
+      - { eval_time: 9m, alertname: ManyErrors }
+      - eval_time: 19m
+        alertname: ManyErrors
+        exp_alerts:
+          - exp_annotations: { summary: "More than 5% of requests fail." }
+
+  - name: One failure in a quiet night is not, nor are many refusals
+    interval: 15s
+    input_series:
+      - series: http_request_duration_seconds_count{code="500"}
+        values: "0x10 1x50"
+      - series: http_request_duration_seconds_count{code="401"}
+        values: "0+5x60"
+    alert_rule_test:
+      - { eval_time: 3m, alertname: ManyErrors }
+      - { eval_time: 5m, alertname: ManyErrors }
+      - { eval_time: 10m, alertname: ManyErrors }
+
+  - name: Slow answers are reported, slow health checks are not
+    interval: 15s
+    input_series:
+      - series: http_request_duration_seconds_bucket{endpoint="api/events", le="1"}
+        values: "0+1x60 60+10x60"
+      - series: http_request_duration_seconds_bucket{endpoint="api/events", le="2"}
+        values: "0+10x120"
+      - series: http_request_duration_seconds_bucket{endpoint="api/events", le="+Inf"}
+        values: "0+10x120"
+      - series: http_request_duration_seconds_bucket{endpoint="/health", le="1"}
+        values: "0x120"
+      - series: http_request_duration_seconds_bucket{endpoint="/health", le="+Inf"}
+        values: "0+100x120"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: SlowAnswers
+        exp_alerts:
+          - exp_annotations: { summary: One request in twenty takes longer than a second. }
+      - { eval_time: 29m, alertname: SlowAnswers }
+
+  - name: A full connection pool is reported once it lasts
+    interval: 15s
+    input_series:
+      - series: npgsql_db_client_connections_pending_requests{pool_name="seal"}
+        values: "0x20 3x2 0x20 3x20"
+    alert_rule_test:
+      - { eval_time: 5m30s, alertname: WaitingForTheDatabase }
+      - eval_time: 14m
+        alertname: WaitingForTheDatabase
+        exp_alerts:
+          - exp_labels: { pool_name: seal }
+            exp_annotations: { summary: Requests are waiting for a free database connection. }
