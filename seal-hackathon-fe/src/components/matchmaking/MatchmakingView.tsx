@@ -87,8 +87,6 @@ export default function MatchmakingView() {
 
       {activeTab === "received" && (
         <ReceivedInvitesTab
-          myTeams={myTeams}
-          currentUser={currentUser}
           loadingReceived={loadingReceived}
           receivedInvites={receivedInvites}
           busyAction={busyAction}

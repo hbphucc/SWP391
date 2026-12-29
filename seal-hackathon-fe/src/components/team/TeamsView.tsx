@@ -92,8 +92,6 @@ export default function TeamsView() {
 
       <PendingInvitesBanner
         invites={receivedInvites}
-        myTeams={myTeams}
-        currentUserId={currentUser.id}
         onAccept={handleAcceptInvite}
         onDecline={handleDeclineInvite}
       />

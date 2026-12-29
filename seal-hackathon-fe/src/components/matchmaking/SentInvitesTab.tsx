@@ -34,17 +34,19 @@ export default function SentInvitesTab({ myTeams, currentUser, loadingSent, sent
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
       {sentInvites.map((invite) => {
-        // Sent by a team the user is in. Anything else is their own request to join one.
-        const fromTeam = myTeams.find((team) => team.teamId === invite.teamId);
+        // A request is the user's own. An invitation comes from a team they are in.
+        const { isJoinRequest } = invite;
+        const canCancel = isJoinRequest || invite.inviterUserId === currentUser?.id ||
+          myTeams.some((team) => team.teamId === invite.teamId && team.leaderId === currentUser?.id);
         return (
         <div key={invite.id} className="glass-card" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "1.25rem 1.5rem" }}>
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
               <span style={{ fontWeight: 700, fontSize: "1rem" }}>
-                {fromTeam ? invite.inviteeUserName : `Team: ${invite.teamName}`}
+                {isJoinRequest ? `Team: ${invite.teamName}` : invite.inviteeUserName}
               </span>
               <span style={{ fontSize: "0.82rem", color: "var(--color-text-3)" }}>
-                {fromTeam ? `To join: ${invite.teamName}` : `(Leader: ${invite.inviteeUserName})`}
+                {isJoinRequest ? `(Leader: ${invite.inviteeUserName})` : `To join: ${invite.teamName}`}
               </span>
               {getStatusTag(invite.status)}
             </div>
@@ -58,14 +60,14 @@ export default function SentInvitesTab({ myTeams, currentUser, loadingSent, sent
             </div>
           </div>
           <div>
-            {invite.status === "Pending" && (!fromTeam || fromTeam.leaderId === currentUser?.id) && (
+            {invite.status === "Pending" && canCancel && (
               <Button
                 danger
                 loading={busyAction === `cancel-${invite.id}`}
                 disabled={busyAction !== null && busyAction !== `cancel-${invite.id}`}
                 onClick={() => onCancelInvite(invite.id)}
               >
-                {fromTeam ? "Cancel Invitation" : "Cancel Request"}
+                {isJoinRequest ? "Cancel Request" : "Cancel Invitation"}
               </Button>
             )}
           </div>

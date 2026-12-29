@@ -123,6 +123,34 @@ namespace SEAL.NET.Services.Implementations
                     "RoundClosed", $"{closed.RoundName} has already closed, so this round has to come after it.");
         }
 
+        private static readonly TeamStatus[] CanStillCompete =
+            [TeamStatus.Pending, .. EventRules.Competing];
+
+        /// <summary>
+        /// A team that has reached a round never goes back, so an open scored round placed
+        /// before it would be skipped and count as zero in the final score. Takes the round
+        /// as it is about to be.
+        /// </summary>
+        private async Task<ServiceResult?> RefuseIfTeamsWouldSkipAsync(
+            Guid eventId, Guid? roundId, int roundOrder, bool isCalibration)
+        {
+            var others = _context.Rounds.Where(r => r.EventId == eventId && r.RoundId != roundId);
+
+            var skipsThisOne = !isCalibration && await others.AnyAsync(r =>
+                r.RoundOrder > roundOrder &&
+                _context.Teams.Any(t => t.CurrentRoundId == r.RoundId && CanStillCompete.Contains(t.Status)));
+
+            var skipsAnother = !skipsThisOne && roundId != null &&
+                await _context.Teams.AnyAsync(t => t.CurrentRoundId == roundId && CanStillCompete.Contains(t.Status)) &&
+                await others.AnyAsync(r => r.RoundOrder < roundOrder && !r.IsCalibration && !r.IsCompleted);
+
+            return skipsThisOne || skipsAnother
+                ? ServiceResult.Conflict(
+                    "TeamsWouldSkipRound",
+                    "Teams have already been placed in a round, and with this order they would skip a scored round before it.")
+                : null;
+        }
+
         public Task<ServiceResult> CreateRoundAsync(Guid eventId, CreateRoundRequest request) =>
             LockedTransaction.RunAsync(
                 _context, _logger, EventLock.ToChangeEvent(eventId), () => TryCreateRoundAsync(eventId, request));
@@ -135,7 +163,8 @@ namespace SEAL.NET.Services.Implementations
                 return ServiceResult.NotFound("Event not found.");
 
             var refusal = EventRules.RefuseIfOver(eventItem.Status)
-                ?? await RefuseOrderAsync(eventId, request.RoundOrder);
+                ?? await RefuseOrderAsync(eventId, request.RoundOrder)
+                ?? await RefuseIfTeamsWouldSkipAsync(eventId, null, request.RoundOrder, request.IsCalibration);
             if (refusal != null)
                 return refusal;
 
@@ -247,6 +276,10 @@ namespace SEAL.NET.Services.Implementations
             var refusal = request.RoundOrder == round.RoundOrder
                 ? null
                 : await RefuseOrderAsync(eventItem.EventId, request.RoundOrder, round.RoundId);
+            if (refusal == null &&
+                (request.RoundOrder != round.RoundOrder || request.IsCalibration != round.IsCalibration))
+                refusal = await RefuseIfTeamsWouldSkipAsync(
+                    eventItem.EventId, round.RoundId, request.RoundOrder, request.IsCalibration);
             if (refusal == null && request.IsCalibration)
                 refusal = await RefuseIfLastScoredRoundAsync(round, eventItem);
             if (refusal != null)
@@ -359,8 +392,19 @@ namespace SEAL.NET.Services.Implementations
         /// Rounds close in order. Otherwise a team still in an earlier round would later move
         /// on to one that has closed, or be left without a rank when the final ends the event.
         /// </summary>
-        private async Task<ServiceResult?> RefuseIfTeamsAreBehindAsync(Round round)
+        private async Task<ServiceResult?> RefuseIfEarlierRoundIsOpenAsync(Round round)
         {
+            // Even with nobody in it: the final score averages every scored round.
+            var open = await _context.Rounds
+                .Where(r => r.EventId == round.EventId && r.RoundOrder < round.RoundOrder &&
+                            !r.IsCalibration && !r.IsCompleted)
+                .OrderBy(r => r.RoundOrder)
+                .Select(r => r.RoundName)
+                .FirstOrDefaultAsync();
+            if (open != null)
+                return ServiceResult.Conflict(
+                    "EarlierRoundOpen", $"{open} comes before this round and is still open. Close it first, or delete it if nobody uses it.");
+
             var behind = await _context.Teams
                 .Where(t => t.Category.EventId == round.EventId &&
                             EventRules.Competing.Contains(t.Status) &&
@@ -405,7 +449,13 @@ namespace SEAL.NET.Services.Implementations
             if (currentRound.IsCalibration)
                 return await ClosePracticeRoundAsync(currentRound, nextRound, notices);
 
-            var leftBehind = await RefuseIfTeamsAreBehindAsync(currentRound);
+            // Closing early would eliminate teams that still have time to submit.
+            if (DateTime.UtcNow <= currentRound.SubmissionDeadline)
+                return ServiceResult.Conflict(
+                    "SubmissionsOpen",
+                    $"Teams can still submit to {currentRound.RoundName} until its deadline. To close it sooner, move the deadline first.");
+
+            var leftBehind = await RefuseIfEarlierRoundIsOpenAsync(currentRound);
             if (leftBehind != null)
                 return leftBehind;
 

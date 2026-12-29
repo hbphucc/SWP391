@@ -141,6 +141,7 @@ public class AdvanceRoundTests(PostgresFixture postgres)
         await using var db = postgres.CreateContext();
         var competition = new Competition(db);
         var first = competition.AddRound();
+        first.IsCompleted = true;
         var final = competition.AddRound();
         var firstCriteria = competition.AddCriteria(first, weight: 100, maxScore: 10);
         var finalCriteria = competition.AddCriteria(final, weight: 100, maxScore: 10);
@@ -272,8 +273,7 @@ public class AdvanceRoundTests(PostgresFixture postgres)
     {
         await using var db = postgres.CreateContext();
         var competition = new Competition(db);
-        var round = competition.AddRound();
-        round.SubmissionDeadline = DateTime.UtcNow.AddDays(1);
+        var round = competition.AddRound(); // without a deadline, a team can submit until the round closes
         competition.AddRound();
         var criteria = competition.AddCriteria(round, weight: 100, maxScore: 10);
         Scored(competition, round, criteria, competition.AddJudge(round), 8, minutesBeforeDeadline: 5);
@@ -307,8 +307,7 @@ public class AdvanceRoundTests(PostgresFixture postgres)
     {
         await using var db = postgres.CreateContext();
         var competition = new Competition(db);
-        var round = competition.AddRound();
-        round.SubmissionDeadline = DateTime.UtcNow.AddDays(1);
+        var round = competition.AddRound(); // without a deadline, a team can submit until the round closes
         competition.AddRound();
         var criteria = competition.AddCriteria(round, weight: 100, maxScore: 10);
         var team = Scored(competition, round, criteria, competition.AddJudge(round), 8, minutesBeforeDeadline: 5);
@@ -651,7 +650,7 @@ public class AdvanceRoundTests(PostgresFixture postgres)
     {
         await using var db = postgres.CreateContext();
         var competition = new Competition(db);
-        var round = competition.AddRound();
+        var round = competition.AddRound(isCalibration: true); // the only kind that closes before its deadline
         round.SubmissionDeadline = DateTime.UtcNow.AddDays(1);
         competition.Event.Status = EventStatus.Ongoing;
         competition.AddRound();

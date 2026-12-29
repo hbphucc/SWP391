@@ -22,9 +22,8 @@ export default function DashboardPage() {
     metrics,
     activities,
     deadlines,
-    myTeams,
     myRegistrations,
-    userRoles, isAdmin, canJudge, isMemberish, currentUserId,
+    userRoles, isAdmin, canJudge, isMemberish,
     handleAcceptInvite, handleDeclineInvite, handleRegisterEvent,
   } = useDashboardData();
 
@@ -60,8 +59,6 @@ export default function DashboardPage() {
 
       <PendingInvitesBanner
         invites={receivedInvites}
-        myTeams={myTeams}
-        currentUserId={currentUserId}
         onAccept={handleAcceptInvite}
         onDecline={handleDeclineInvite}
       />

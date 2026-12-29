@@ -1018,6 +1018,9 @@ namespace SEAL.NET.Migrations
                     b.Property<Guid>("InviterUserId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid>("JoiningUserId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Message")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
@@ -1037,7 +1040,7 @@ namespace SEAL.NET.Migrations
 
                     b.HasIndex("InviterUserId");
 
-                    b.HasIndex("TeamId", "InviteeUserId")
+                    b.HasIndex("TeamId", "JoiningUserId")
                         .IsUnique()
                         .HasFilter("\"Status\" = 0");
 

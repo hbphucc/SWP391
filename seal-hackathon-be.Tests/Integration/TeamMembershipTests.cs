@@ -350,13 +350,7 @@ public class TeamMembershipTests(PostgresFixture postgres)
         var (team, request, elsewhere) = await ArrangeAsync(c =>
         {
             var (team, other, applicant) = (c.AddTeam(), c.AddTeam(), c.AddUser());
-            TeamInvitation AskToJoin(Team asked)
-            {
-                var ask = new TeamInvitation { TeamId = asked.TeamId, InviterUserId = applicant.Id, InviteeUserId = asked.LeaderId };
-                c.Add(ask);
-                return ask;
-            }
-            return (team, AskToJoin(team), AskToJoin(other));
+            return (team, c.AskToJoin(team, applicant), c.AskToJoin(other, applicant));
         });
 
         // Both leaders say yes at the same moment.
@@ -364,5 +358,130 @@ public class TeamMembershipTests(PostgresFixture postgres)
 
         await using var stored = postgres.CreateContext();
         Assert.Equal(team.TeamId, (await stored.TeamMembers.SingleAsync(m => m.UserId == request.InviterUserId)).TeamId);
+    }
+
+    // ---- Asking to join ----
+
+    private static Task<ServiceResult> AskAsync(ApplicationDbContext db, Team team, ApplicationUser user) =>
+        WithTeamServiceAsync(db, service => service.RequestToJoinTeamAsync(user.Id, team.TeamId));
+
+    private static Task<ServiceResult> InviteAsync(ApplicationDbContext db, Team team, ApplicationUser user) =>
+        WithTeamServiceAsync(db, service => service.InviteMemberAsync(
+            team.LeaderId, new CreateInvitationRequest { TeamId = team.TeamId, InviteeUserId = user.Id }));
+
+    private async Task<List<TeamInvitation>> StoredInvitationsAsync(Team team)
+    {
+        await using var db = postgres.CreateContext();
+        return await db.TeamInvitations.Where(i => i.TeamId == team.TeamId).ToListAsync();
+    }
+
+    [Fact]
+    public async Task Several_people_can_ask_to_join_the_same_team()
+    {
+        var (team, first, second) = await ArrangeAsync(c => (c.AddTeam(), c.AddUser(), c.AddUser()));
+
+        Assert.Equal((ServiceOutcome.Ok, ServiceOutcome.Ok),
+            await OverlapAsync(db => AskAsync(db, team, first), db => AskAsync(db, team, second)));
+
+        var requests = await StoredInvitationsAsync(team);
+        Assert.Equal(new[] { first.Id, second.Id }.Order(), requests.Select(r => r.JoiningUserId).Order());
+        Assert.All(requests, r => Assert.True(r.IsJoinRequest));
+        foreach (var request in requests)
+            Assert.Equal(ServiceOutcome.Ok, await RunAsync(db => AcceptAsync(db, request)));
+        Assert.Equal(3, await CountMembersAsync(team));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task One_person_and_one_team_have_one_open_question(bool firstAsks, bool secondAsks)
+    {
+        var (team, user) = await ArrangeAsync(c => (c.AddTeam(), c.AddUser()));
+        Func<ApplicationDbContext, Task<ServiceResult>> Send(bool asks) =>
+            asks ? db => AskAsync(db, team, user) : db => InviteAsync(db, team, user);
+
+        Assert.Equal(OnlyTheFirst, await OverlapAsync(Send(firstAsks), Send(secondAsks)));
+
+        Assert.Equal(firstAsks, Assert.Single(await StoredInvitationsAsync(team)).IsJoinRequest);
+    }
+
+    [Fact]
+    public async Task A_team_that_was_approved_meanwhile_takes_no_request()
+    {
+        var (team, user) = await ArrangeAsync(c => (c.AddTeam(memberCount: 3), c.AddUser()));
+
+        var (approved, asked) = await SaveGate.OverlapAsync(
+            postgres,
+            db => new AdminTeamService(
+                    db, new FakeNotificationService(), new FakeAuditLogService(), NullLogger<AdminTeamService>.Instance)
+                .ApproveTeamAsync(null, team.TeamId),
+            db => AskAsync(db, team, user));
+
+        Assert.Equal((ServiceOutcome.Ok, ServiceOutcome.BadRequest), (approved.Outcome, asked.Outcome));
+        Assert.Empty(await StoredInvitationsAsync(team));
+    }
+
+    private sealed record Listed(Guid Id, bool IsJoinRequest, Guid InviteeUserId, string InviteeUserName);
+
+    private static List<Listed> List(ServiceResult result) =>
+        [.. ((IEnumerable<InvitationResponseDto>)result.Body!)
+            .Select(i => new Listed(i.Id, i.IsJoinRequest, i.InviteeUserId, i.InviteeUserName))];
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_new_leader_answers_the_requests_sent_to_the_old_one(bool accepts)
+    {
+        var (team, oldLeader, newLeader, applicant, request, invitation) = await ArrangeAsync(c =>
+        {
+            var (oldLeader, newLeader, applicant) = (c.AddUser(), c.AddUser(), c.AddUser());
+            newLeader.FullName = "New leader";
+            var team = c.AddTeam(leader: oldLeader);
+            c.Add(new TeamMember { TeamId = team.TeamId, UserId = newLeader.Id, Role = "Member" });
+            return (team, oldLeader, newLeader, applicant, c.AskToJoin(team, applicant), c.Invite(team, c.AddUser()));
+        });
+        Assert.Equal(ServiceOutcome.Ok, await RunAsync(db => WithTeamServiceAsync(db, s => s.TransferLeaderAsync(
+            oldLeader.Id, team.TeamId, new TransferLeaderRequest { NewLeaderStudentCodeOrEmail = newLeader.Email! }))));
+
+        await using (var db = postgres.CreateContext())
+        {
+            var service = Matchmaking(db);
+            var asked = new Listed(request.Id, true, newLeader.Id, "New leader");
+            Assert.Equal([asked], List(await service.GetReceivedInvitationsAsync(newLeader.Id)));
+            Assert.Equal([asked], List(await service.GetSentInvitationsAsync(applicant.Id)));
+            Assert.Empty(List(await service.GetReceivedInvitationsAsync(oldLeader.Id)));
+            // What the team sent stays with the team.
+            Assert.Equal(invitation.Id, Assert.Single(List(await service.GetSentInvitationsAsync(newLeader.Id))).Id);
+        }
+
+        Task<ServiceResult> Answer(ApplicationDbContext db, Guid userId) => accepts
+            ? AcceptAsync(db, request, userId)
+            : Matchmaking(db).RejectInvitationAsync(userId, request.Id);
+        Assert.Equal(ServiceOutcome.Forbidden, await RunAsync(db => Answer(db, oldLeader.Id)));
+        Assert.Equal(ServiceOutcome.Forbidden, await RunAsync(db => Answer(db, applicant.Id)));
+        Assert.Equal(ServiceOutcome.Ok, await RunAsync(db => Answer(db, newLeader.Id)));
+
+        await using var stored = postgres.CreateContext();
+        Assert.Equal(accepts, await stored.TeamMembers.AnyAsync(m => m.TeamId == team.TeamId && m.UserId == applicant.Id));
+        // The invitation is still the invited person's to answer.
+        Assert.Equal(ServiceOutcome.Ok, await RunAsync(db => AcceptAsync(db, invitation)));
+    }
+
+    [Fact]
+    public async Task Joining_a_team_keeps_the_invitations_this_person_sent_as_a_leader()
+    {
+        var (formerLeader, sent, own) = await ArrangeAsync(c =>
+        {
+            var formerLeader = c.AddUser();
+            var sent = c.Invite(c.AddTeam(), c.AddUser());
+            sent.InviterUserId = formerLeader.Id; // led that team once, and has left it
+            return (formerLeader, sent, c.Invite(c.AddTeam(), formerLeader));
+        });
+
+        Assert.Equal(ServiceOutcome.Ok, await RunAsync(db => AcceptAsync(db, own, formerLeader.Id)));
+
+        await using var db = postgres.CreateContext();
+        Assert.Equal(InvitationStatus.Pending, (await db.TeamInvitations.FindAsync(sent.Id))!.Status);
     }
 }

@@ -370,6 +370,7 @@ namespace SEAL.NET.Services.Implementations
                     TeamId = team.TeamId,
                     InviterUserId = leaderId,
                     InviteeUserId = memberId,
+                    JoiningUserId = memberId,
                     Status = InvitationStatus.Pending,
                     Message = $"Invitation to join team {team.TeamName}",
                     CreatedAt = DateTime.UtcNow
@@ -640,16 +641,18 @@ namespace SEAL.NET.Services.Implementations
                 if (refusal != null)
                     return refusal;
 
-                var alreadyInvited = await _context.TeamInvitations.AnyAsync(ti =>
-                    ti.TeamId == team.TeamId && ti.InviteeUserId == user.Id && ti.Status == InvitationStatus.Pending);
-                if (alreadyInvited)
-                    return ServiceResult.BadRequest("You have already sent a pending invitation to this user.");
+                var pending = await FindPendingAsync(team.TeamId, user.Id);
+                if (pending != null)
+                    return ServiceResult.BadRequest(pending.IsJoinRequest
+                        ? "This person has already asked to join your team. Accept their request instead."
+                        : "You have already sent a pending invitation to this user.");
 
                 _context.TeamInvitations.Add(new TeamInvitation
                 {
                     TeamId = team.TeamId,
                     InviterUserId = currentUserId,
                     InviteeUserId = user.Id,
+                    JoiningUserId = user.Id,
                     Status = InvitationStatus.Pending,
                     Message = string.IsNullOrWhiteSpace(request.Message)
                         ? $"Invitation to join team {team.TeamName}"
@@ -978,70 +981,49 @@ namespace SEAL.NET.Services.Implementations
         public async Task<ServiceResult> CreateKickRequestAsync(
             Guid currentUserId, Guid teamId, Guid userId, CreateKickRequestRequest request)
         {
-            var team = await _context.Teams
-                .Include(t => t.Members)
-                .Include(t => t.Category)
-                    .ThenInclude(c => c.Event)
-                .FirstOrDefaultAsync(t => t.TeamId == teamId);
+            var judges = new List<Guid>();
+            var teamName = "";
 
-            if (team == null)
-                return ServiceResult.NotFound("Team not found.");
-
-            if (team.LeaderId != currentUserId)
-                return ServiceResult.Forbidden();
-
-            var over = EventRules.RefuseIfOver(team.Category.Event.Status);
-            if (over != null)
-                return over;
-
-            var isApprovedTeam = team.Status == TeamStatus.Approved;
-            if (!isApprovedTeam)
-                return ServiceResult.BadRequest("Only approved teams can submit kick requests.");
-
-            var isMember = team.Members.Any(m => m.UserId == userId);
-            if (!isMember)
-                return ServiceResult.NotFound("Member not found in this team.");
-
-            if (userId == currentUserId)
-                return ServiceResult.BadRequest("You cannot kick yourself.");
-
-            var tooSmall = RefuseIfTooSmallWithoutOne(team);
-            if (tooSmall != null)
-                return tooSmall;
-
-            var pending = await _context.KickRequests.AnyAsync(kr => kr.TeamId == team.TeamId && kr.UserId == userId && kr.Status == "Pending");
-            if (pending)
-                return ServiceResult.BadRequest("A kick request for this member is already pending.");
-
-            var kickRequest = new KickRequest
+            var result = await ChangeTeamAsync(teamId, async team =>
             {
-                TeamId = team.TeamId,
-                UserId = userId,
-                Reason = request.Reason.Trim(),
-                Status = "Pending",
-                RequestedAt = DateTime.UtcNow
-            };
+                if (team.LeaderId != currentUserId)
+                    return ServiceResult.Forbidden();
 
-            _context.KickRequests.Add(kickRequest);
-            await _context.SaveChangesAsync();
+                if (team.Status != TeamStatus.Approved)
+                    return ServiceResult.BadRequest("Only approved teams can submit kick requests.");
 
-            // Send notification to judges assigned to this round and category
-            var judges = await _context.JudgeAssignments
-                .Where(ja => ja.CategoryId == team.CategoryId && ja.RoundId == team.CurrentRoundId)
-                .Select(ja => ja.JudgeId)
-                .Distinct()
-                .ToListAsync();
+                if (!team.Members.Any(m => m.UserId == userId))
+                    return ServiceResult.NotFound("Member not found in this team.");
 
-            if (judges.Any())
-            {
-                await _notificationService.CreateForUsersAsync(
-                    judges,
-                    "Member Kick Request",
-                    $"Leader of team {team.TeamName} requested to kick a member. Reason: {request.Reason}",
-                    "team");
-            }
+                if (userId == currentUserId)
+                    return ServiceResult.BadRequest("You cannot kick yourself.");
 
-            return ServiceResult.OkMessage("Kick request submitted for Judge approval.");
+                var tooSmall = RefuseIfTooSmallWithoutOne(team);
+                if (tooSmall != null)
+                    return tooSmall;
+
+                if (await _context.KickRequests.AnyAsync(kr =>
+                        kr.TeamId == teamId && kr.UserId == userId && kr.Status == "Pending"))
+                    return ServiceResult.BadRequest("A kick request for this member is already pending.");
+
+                _context.KickRequests.Add(new KickRequest { TeamId = teamId, UserId = userId, Reason = request.Reason.Trim() });
+                await _context.SaveChangesAsync();
+
+                judges = await _context.JudgeAssignments
+                    .Where(ja => ja.CategoryId == team.CategoryId && ja.RoundId == team.CurrentRoundId)
+                    .Select(ja => ja.JudgeId)
+                    .Distinct()
+                    .ToListAsync();
+                teamName = team.TeamName;
+                return ServiceResult.OkMessage("Kick request submitted for Judge approval.");
+            });
+
+            if (result.Outcome == ServiceOutcome.Ok && judges.Count > 0)
+                await NotifyAsync(
+                    judges, "Member Kick Request",
+                    $"Leader of team {teamName} requested to kick a member. Reason: {request.Reason}");
+
+            return result;
         }
 
         public async Task<ServiceResult> GetPendingKickRequestsForJudgeAsync(Guid judgeUserId)
@@ -1077,54 +1059,78 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.Ok(judgeRequests);
         }
 
-        public async Task<ServiceResult> ApproveKickRequestAsync(Guid judgeUserId, Guid kickRequestId)
+        /// <summary>
+        /// Loads a pending request while nobody else can answer it or change its team, then
+        /// applies the answer. Returns the request too, to tell people about it.
+        /// </summary>
+        private async Task<(ServiceResult Result, KickRequest Request)> ResolveKickRequestAsync(
+            Guid judgeUserId, Guid kickRequestId, Func<KickRequest, Task<ServiceResult>> resolve)
         {
             var teamId = await _context.KickRequests
                 .Where(kr => kr.KickRequestId == kickRequestId)
-                .Select(kr => (Guid?)kr.TeamId)
+                .Select(kr => kr.TeamId)
                 .FirstOrDefaultAsync();
-            if (teamId == null)
-                return ServiceResult.NotFound("Kick request not found.");
 
-            KickRequest kickRequest = null!;
-            var result = await ChangeTeamAsync(teamId.Value, async team =>
+            KickRequest? kickRequest = null;
+            var result = await LockedTransaction.RunAsync(_context, _logger, EventLock.ToChangeTeam(teamId), async () =>
             {
                 kickRequest = await _context.KickRequests
                     .Include(kr => kr.User)
-                    .FirstAsync(kr => kr.KickRequestId == kickRequestId);
-                return await TryApproveKickRequestAsync(judgeUserId, kickRequest, team);
+                    .Include(kr => kr.Team)
+                        .ThenInclude(t => t.Members)
+                    .Include(kr => kr.Team)
+                        .ThenInclude(t => t.Category)
+                            .ThenInclude(c => c.Event)
+                    .FirstOrDefaultAsync(kr => kr.KickRequestId == kickRequestId);
+                if (kickRequest == null)
+                    return ServiceResult.NotFound("Kick request not found.");
+
+                if (!await MayResolveAsync(judgeUserId, kickRequest.Team))
+                    return ServiceResult.Forbidden();
+
+                return kickRequest.Status == "Pending"
+                    ? await resolve(kickRequest)
+                    : ServiceResult.BadRequest("Kick request has already been resolved.");
             });
+            return (result, kickRequest!);
+        }
 
-            if (result.Outcome == ServiceOutcome.Ok)
-            {
-                await NotifyAsync(
-                    [kickRequest.UserId],
-                    "Removed from team",
-                    $"You were removed from team {kickRequest.Team.TeamName} after Judge approval.");
-                await NotifyAsync(
-                    [kickRequest.Team.LeaderId],
-                    "Kick Request Approved",
-                    $"Your request to kick member {kickRequest.User.FullName} was approved by the Judge.");
-            }
+        /// <summary>A judge of the team's current round, or an administrator.</summary>
+        private async Task<bool> MayResolveAsync(Guid userId, Team team) =>
+            await _context.JudgeAssignments.AnyAsync(ja =>
+                ja.JudgeId == userId && ja.CategoryId == team.CategoryId && ja.RoundId == team.CurrentRoundId &&
+                (ja.TeamId == null || ja.TeamId == team.TeamId)) ||
+            await _context.UserRoles.AnyAsync(ur =>
+                ur.UserId == userId && _context.Roles.Any(r => r.Id == ur.RoleId && r.Name == "Admin"));
 
+        public async Task<ServiceResult> ApproveKickRequestAsync(Guid judgeUserId, Guid kickRequestId)
+        {
+            var (result, kickRequest) = await ResolveKickRequestAsync(judgeUserId, kickRequestId, TryApproveKickRequestAsync);
+            if (result.Outcome != ServiceOutcome.Ok)
+                return result;
+
+            await NotifyAsync(
+                [kickRequest.UserId],
+                "Removed from team",
+                $"You were removed from team {kickRequest.Team.TeamName} after Judge approval.");
+            await NotifyAsync(
+                [kickRequest.Team.LeaderId],
+                "Kick Request Approved",
+                $"Your request to kick member {kickRequest.User.FullName} was approved by the Judge.");
             return result;
         }
 
-        private async Task<ServiceResult> TryApproveKickRequestAsync(Guid judgeUserId, KickRequest kickRequest, Team team)
+        private async Task<ServiceResult> TryApproveKickRequestAsync(KickRequest kickRequest)
         {
-            if (kickRequest.Status != "Pending")
-                return ServiceResult.BadRequest("Kick request has already been resolved.");
+            var team = kickRequest.Team;
+            var over = EventRules.RefuseIfOver(team.Category.Event.Status);
+            if (over != null)
+                return over;
 
-            // Verify if the judge is assigned to this team's category & round
-            var isAssigned = await _context.JudgeAssignments
-                .AnyAsync(ja => ja.JudgeId == judgeUserId && ja.CategoryId == team.CategoryId && ja.RoundId == team.CurrentRoundId && (ja.TeamId == null || ja.TeamId == team.TeamId));
-
-            // Check if user is Admin as well (Admin can resolve too)
-            var isAdmin = await _context.UserRoles
-                .AnyAsync(ur => ur.UserId == judgeUserId && _context.Roles.Any(r => r.Id == ur.RoleId && r.Name == "Admin"));
-
-            if (!isAssigned && !isAdmin)
-                return ServiceResult.Forbidden();
+            // It may have been eliminated or rejected since the leader asked.
+            if (team.Status != TeamStatus.Approved)
+                return ServiceResult.Conflict(
+                    "TeamNotApproved", "This team is no longer approved, so nobody can be removed from it this way.");
 
             var membership = team.Members.FirstOrDefault(m => m.UserId == kickRequest.UserId);
             if (membership != null)
@@ -1143,41 +1149,23 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.OkMessage("Kick request approved. Member has been removed from the team.");
         }
 
+        /// <summary>Changes no team, so a request left open can be cleared at any time.</summary>
         public async Task<ServiceResult> RejectKickRequestAsync(Guid judgeUserId, Guid kickRequestId)
         {
-            var kickRequest = await _context.KickRequests
-                .Include(kr => kr.Team)
-                .Include(kr => kr.User)
-                .FirstOrDefaultAsync(kr => kr.KickRequestId == kickRequestId);
+            var (result, kickRequest) = await ResolveKickRequestAsync(judgeUserId, kickRequestId, async request =>
+            {
+                request.Status = "Rejected";
+                await _context.SaveChangesAsync();
+                return ServiceResult.OkMessage("Kick request rejected. Member remains in the team.");
+            });
 
-            if (kickRequest == null)
-                return ServiceResult.NotFound("Kick request not found.");
+            if (result.Outcome == ServiceOutcome.Ok)
+                await NotifyAsync(
+                    [kickRequest.Team.LeaderId],
+                    "Kick Request Rejected",
+                    $"Your request to kick member {kickRequest.User.FullName} was rejected by the Judge.");
 
-            if (kickRequest.Status != "Pending")
-                return ServiceResult.BadRequest("Kick request has already been resolved.");
-
-            // Verify if the judge is assigned to this team's category & round
-            var isAssigned = await _context.JudgeAssignments
-                .AnyAsync(ja => ja.JudgeId == judgeUserId && ja.CategoryId == kickRequest.Team.CategoryId && ja.RoundId == kickRequest.Team.CurrentRoundId && (ja.TeamId == null || ja.TeamId == kickRequest.TeamId));
-
-            // Check if user is Admin
-            var isAdmin = await _context.UserRoles
-                .AnyAsync(ur => ur.UserId == judgeUserId && _context.Roles.Any(r => r.Id == ur.RoleId && r.Name == "Admin"));
-
-            if (!isAssigned && !isAdmin)
-                return ServiceResult.Forbidden();
-
-            kickRequest.Status = "Rejected";
-            await _context.SaveChangesAsync();
-
-            // Notify leader
-            await _notificationService.CreateAsync(
-                kickRequest.Team.LeaderId,
-                "Kick Request Rejected",
-                $"Your request to kick member {kickRequest.User.FullName} was rejected by the Judge.",
-                "team");
-
-            return ServiceResult.OkMessage("Kick request rejected. Member remains in the team.");
+            return result;
         }
 
         public async Task<ServiceResult> GetRecruitingTeamsAsync(Guid currentUserId)
@@ -1190,7 +1178,7 @@ namespace SEAL.NET.Services.Implementations
                 .ToListAsync();
 
             var pendingRequests = await _context.TeamInvitations
-                .Where(ti => ti.InviterUserId == currentUserId && ti.Status == InvitationStatus.Pending)
+                .Where(ti => ti.InviterUserId == currentUserId && ti.JoiningUserId == currentUserId && ti.Status == InvitationStatus.Pending)
                 .Select(ti => ti.TeamId)
                 .ToListAsync();
 
@@ -1223,81 +1211,61 @@ namespace SEAL.NET.Services.Implementations
 
         public async Task<ServiceResult> RequestToJoinTeamAsync(Guid currentUserId, Guid teamId)
         {
-            var team = await _context.Teams
-                .Include(t => t.Category)
-                .Include(t => t.Members)
-                .FirstOrDefaultAsync(t => t.TeamId == teamId);
+            var (leaderId, teamName) = (Guid.Empty, "");
 
-            if (team == null)
-                return ServiceResult.NotFound("Team not found.");
-
-            var registrationValidation = await ValidateRegistrationOpenAsync(team.CategoryId);
-            if (registrationValidation != null)
-                return registrationValidation;
-
-            if (team.Status != TeamStatus.Pending)
-                return ServiceResult.BadRequest("This team is already approved and closed to changes.");
-
-            if (team.Members.Count >= 5)
-                return ServiceResult.BadRequest("This team is already full.");
-
-            if (team.Members.Any(m => m.UserId == currentUserId))
-                return ServiceResult.BadRequest("You are already a member of this team.");
-
-            var existingPending = await _context.TeamInvitations
-                .AnyAsync(ti => ti.TeamId == teamId && ti.InviterUserId == currentUserId && ti.Status == InvitationStatus.Pending);
-
-            if (existingPending)
-                return ServiceResult.BadRequest("You have already sent a pending join request to this team.");
-
-            var eventId = team.Category!.EventId;
-            var categoryIdsInSameEvent = await _context.Categories
-                .Where(c => c.EventId == eventId)
-                .Select(c => c.CategoryId)
-                .ToListAsync();
-
-            var alreadyJoinedEvent = await _context.TeamMembers
-                .Include(tm => tm.Team)
-                .AnyAsync(tm =>
-                    tm.UserId == currentUserId &&
-                    categoryIdsInSameEvent.Contains(tm.Team!.CategoryId));
-
-            if (alreadyJoinedEvent)
-                return ServiceResult.BadRequest("You have already joined another team in this event.");
-
-            var invitation = new TeamInvitation
+            var result = await ChangeTeamAsync(teamId, async team =>
             {
-                TeamId = team.TeamId,
-                InviterUserId = currentUserId,
-                InviteeUserId = team.LeaderId,
-                Status = InvitationStatus.Pending,
-                Message = "Request to join your team.",
-                CreatedAt = DateTime.UtcNow
-            };
+                var registrationClosed = await ValidateRegistrationOpenAsync(team.CategoryId);
+                if (registrationClosed != null)
+                    return registrationClosed;
 
-            _context.TeamInvitations.Add(invitation);
-            await _context.SaveChangesAsync();
+                if (team.Status != TeamStatus.Pending)
+                    return ServiceResult.BadRequest("This team is already approved and closed to changes.");
 
-            try
-            {
-                var applicant = await _userManager.FindByIdAsync(currentUserId.ToString());
-                if (applicant != null)
+                if (team.Members.Count >= EventRules.MaxTeamSize)
+                    return ServiceResult.BadRequest("This team is already full.");
+
+                if (team.Members.Any(m => m.UserId == currentUserId))
+                    return ServiceResult.BadRequest("You are already a member of this team.");
+
+                var pending = await FindPendingAsync(teamId, currentUserId);
+                if (pending != null)
+                    return ServiceResult.BadRequest(pending.IsJoinRequest
+                        ? "You have already sent a pending join request to this team."
+                        : "This team has already invited you. Accept its invitation instead.");
+
+                if (await _context.TeamMembers.AnyAsync(tm =>
+                        tm.UserId == currentUserId && tm.Team!.Category.EventId == team.Category.EventId))
+                    return ServiceResult.BadRequest("You have already joined another team in this event.");
+
+                _context.TeamInvitations.Add(new TeamInvitation
                 {
-                    await _notificationService.CreateAsync(
-                        team.LeaderId,
-                        "Join Request",
-                        $"{applicant.FullName} has requested to join your team {team.TeamName}.",
-                        "team"
-                    );
-                }
-            }
-            catch (Exception ex)
+                    TeamId = teamId,
+                    InviterUserId = currentUserId,
+                    InviteeUserId = team.LeaderId,
+                    JoiningUserId = currentUserId,
+                    Message = "Request to join your team."
+                });
+                await _context.SaveChangesAsync();
+
+                (leaderId, teamName) = (team.LeaderId, team.TeamName);
+                return ServiceResult.OkMessage("Join request sent successfully.");
+            });
+
+            if (result.Outcome == ServiceOutcome.Ok)
             {
-                _logger.LogWarning(ex, "Failed to notify leader {LeaderId} about join request for team {TeamId}.", team.LeaderId, team.TeamId);
+                var applicant = await _context.Users
+                    .Where(u => u.Id == currentUserId).Select(u => u.FullName).FirstOrDefaultAsync();
+                await NotifyAsync([leaderId], "Join Request", $"{applicant} has requested to join your team {teamName}.");
             }
 
-            return ServiceResult.OkMessage("Join request sent successfully.");
+            return result;
         }
+
+        /// <summary>The open invitation or join request that would bring this person into the team.</summary>
+        private Task<TeamInvitation?> FindPendingAsync(Guid teamId, Guid joiningUserId) =>
+            _context.TeamInvitations.FirstOrDefaultAsync(ti =>
+                ti.TeamId == teamId && ti.JoiningUserId == joiningUserId && ti.Status == InvitationStatus.Pending);
 
         public async Task<ServiceResult> SearchMembersAsync(Guid currentUserId, string query, Guid categoryId)
         {

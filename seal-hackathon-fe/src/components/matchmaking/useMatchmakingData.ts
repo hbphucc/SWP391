@@ -27,6 +27,8 @@ export interface InvitationResponse {
   id: string;
   teamId: string;
   teamName: string;
+  /** Someone asking to join the team, rather than the team inviting them. */
+  isJoinRequest: boolean;
   inviterUserId: string;
   inviterUserName: string;
   inviteeUserId: string;

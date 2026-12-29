@@ -45,8 +45,6 @@ export default function NoTeamView({
 
       <PendingInvitesBanner
         invites={receivedInvites}
-        myTeams={[]}
-        currentUserId={currentUser?.id ?? null}
         onAccept={onAcceptInvite}
         onDecline={onDeclineInvite}
       />

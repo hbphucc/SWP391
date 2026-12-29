@@ -303,6 +303,74 @@ public class TeamRosterTests(PostgresFixture postgres)
         Assert.Equal((TeamStatus.Approved, 3), await StoredAsync(scene.Team));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_removal_is_either_approved_or_rejected(bool approveIsFirst)
+    {
+        var (scene, judgeId, requests) = await ArrangeKicksAsync(members: 4, kicks: 1);
+
+        Task<ServiceResult> Approve(ApplicationDbContext db) =>
+            TeamAsync(db, s => s.ApproveKickRequestAsync(judgeId, requests[0]));
+        Task<ServiceResult> Reject(ApplicationDbContext db) =>
+            TeamAsync(db, s => s.RejectKickRequestAsync(judgeId, requests[0]));
+        var (first, second) = await SaveGate.OverlapAsync<ServiceResult>(
+            postgres, approveIsFirst ? Approve : Reject, approveIsFirst ? Reject : Approve);
+
+        Assert.Equal((ServiceOutcome.Ok, ServiceOutcome.BadRequest), (first.Outcome, second.Outcome));
+        Assert.Equal((TeamStatus.Approved, approveIsFirst ? 3 : 4), await StoredAsync(scene.Team));
+        await using var db = postgres.CreateContext();
+        Assert.Equal(approveIsFirst ? "Approved" : "Rejected", (await db.KickRequests.FindAsync(requests[0]))!.Status);
+    }
+
+    [Theory]
+    [InlineData(EventStatus.Ongoing, TeamStatus.Eliminated, "TeamNotApproved")]
+    [InlineData(EventStatus.Ongoing, TeamStatus.Rejected, "TeamNotApproved")]
+    [InlineData(EventStatus.Completed, TeamStatus.Approved, "EventEnded")]
+    public async Task An_old_removal_request_can_only_be_rejected(EventStatus eventStatus, TeamStatus teamStatus, string code)
+    {
+        var (scene, judgeId, requests) = await ArrangeKicksAsync(members: 4, kicks: 1);
+        await using (var db = postgres.CreateContext())
+        {
+            await db.Teams.Where(t => t.TeamId == scene.Team.TeamId)
+                .ExecuteUpdateAsync(t => t.SetProperty(x => x.Status, teamStatus));
+            await db.Events.Where(e => e.EventId == scene.Competition.Event.EventId)
+                .ExecuteUpdateAsync(e => e.SetProperty(x => x.Status, eventStatus));
+        }
+
+        Assert.Equal(code, CodeOf(await TeamAsync(s => s.ApproveKickRequestAsync(judgeId, requests[0]))));
+        Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(s => s.RejectKickRequestAsync(judgeId, requests[0]))).Outcome);
+        Assert.Equal((teamStatus, 4), await StoredAsync(scene.Team));
+    }
+
+    [Fact]
+    public async Task Only_a_judge_of_the_team_answers_a_removal_request()
+    {
+        var (scene, _, requests) = await ArrangeKicksAsync(members: 4, kicks: 1);
+
+        Assert.Equal(ServiceOutcome.Forbidden,
+            (await TeamAsync(s => s.ApproveKickRequestAsync(scene.LeaderId, requests[0]))).Outcome);
+        Assert.Equal(ServiceOutcome.Forbidden,
+            (await TeamAsync(s => s.RejectKickRequestAsync(scene.LeaderId, requests[0]))).Outcome);
+        Assert.Equal(ServiceOutcome.NotFound,
+            (await TeamAsync(s => s.RejectKickRequestAsync(scene.LeaderId, Guid.NewGuid()))).Outcome);
+        Assert.Equal((TeamStatus.Approved, 4), await StoredAsync(scene.Team));
+    }
+
+    [Fact]
+    public async Task Asking_twice_at_once_to_remove_a_member_leaves_one_request()
+    {
+        var scene = await ArrangeAsync(EventStatus.Ongoing, members: 4);
+        Task<ServiceResult> Ask(ApplicationDbContext db) => TeamAsync(db, s => s.CreateKickRequestAsync(
+            scene.LeaderId, scene.Team.TeamId, scene.MemberId, new CreateKickRequestRequest { Reason = "x" }));
+
+        var (first, second) = await SaveGate.OverlapAsync(postgres, Ask, Ask);
+
+        Assert.Equal((ServiceOutcome.Ok, ServiceOutcome.BadRequest), (first.Outcome, second.Outcome));
+        await using var db = postgres.CreateContext();
+        Assert.Equal("Pending", (await db.KickRequests.SingleAsync(k => k.TeamId == scene.Team.TeamId)).Status);
+    }
+
     // ---- Approval ----
 
     [Theory]

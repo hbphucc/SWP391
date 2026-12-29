@@ -285,10 +285,10 @@ public class EventLifecycleTests(PostgresFixture postgres)
             await WithAsync(db => db.Rounds.CountAsync(r => r.EventId == scene.Event.EventId)));
     }
 
-    private Task<ServiceResult> CreateRoundAsync(Scene scene, int order) => WithAsync(db =>
+    private Task<ServiceResult> CreateRoundAsync(Scene scene, int order, bool isPractice = false) => WithAsync(db =>
         Rounds(db).CreateRoundAsync(scene.Event.EventId, new CreateRoundRequest
         {
-            RoundName = "Extra", RoundOrder = order, SubmissionDeadline = scene.Event.StartDate
+            RoundName = "Extra", RoundOrder = order, IsCalibration = isPractice, SubmissionDeadline = scene.Event.StartDate
         }));
 
     [Fact]
@@ -335,14 +335,18 @@ public class EventLifecycleTests(PostgresFixture postgres)
     }
 
     [Theory]
-    [InlineData(TeamStatus.Approved, "EarlierRoundOpen")]
-    [InlineData(TeamStatus.Pending, null)] // it was never let in
-    [InlineData(TeamStatus.Eliminated, null)]
-    public async Task The_final_waits_for_teams_in_an_earlier_round(TeamStatus status, string? code)
+    [InlineData(TeamStatus.Approved, false, "EarlierRoundOpen")]
+    [InlineData(TeamStatus.Eliminated, false, "EarlierRoundOpen")] // it would count as zero for the finalist
+    [InlineData(TeamStatus.Approved, true, "EarlierRoundOpen")]
+    [InlineData(TeamStatus.Pending, true, null)] // it was never let in
+    [InlineData(TeamStatus.Eliminated, true, null)]
+    public async Task The_final_waits_for_earlier_rounds_and_their_teams(TeamStatus status, bool earlierIsClosed, string? code)
     {
         var scene = await ArrangeAsync(s =>
         {
+            s.Competition.AddRound(isCalibration: true).RoundOrder = 0; // practice never holds anything up
             s.Team.Status = status;
+            s.Round.IsCompleted = earlierIsClosed;
             var finalist = s.Competition.AddTeam();
             finalist.Status = TeamStatus.Approved;
             finalist.CurrentRoundId = s.Final.RoundId;
@@ -352,6 +356,69 @@ public class EventLifecycleTests(PostgresFixture postgres)
 
         Assert.Equal(code, CodeOf(result));
         Assert.Equal(code == null ? EventStatus.Completed : EventStatus.Ongoing, await StatusAsync(scene));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_round_closes_early_only_if_nobody_can_lose_by_it(bool isPractice)
+    {
+        var scene = await ArrangeAsync(s =>
+        {
+            s.Competition.Remove(s.Submission);
+            s.Round.IsCalibration = isPractice;
+            s.Round.SubmissionDeadline = DateTime.UtcNow.AddHours(1);
+        });
+        Task<ServiceResult> Close() => WithAsync(db => Rounds(db).AdvanceRoundAsync(null, scene.Round.RoundId));
+
+        Assert.Equal(isPractice ? null : "SubmissionsOpen", CodeOf(await Close()));
+        Assert.Equal(TeamStatus.Approved, (await StoredTeamAsync(scene)).Status);
+        if (isPractice) return;
+
+        DateTime? justPassed = DateTime.UtcNow.AddMinutes(-1);
+        await WithAsync(db => db.Rounds.Where(r => r.RoundId == scene.Round.RoundId)
+            .ExecuteUpdateAsync(r => r.SetProperty(x => x.SubmissionDeadline, justPassed)));
+        Assert.Equal(ServiceOutcome.Ok, (await Close()).Outcome);
+        Assert.Equal(TeamStatus.Eliminated, (await StoredTeamAsync(scene)).Status);
+    }
+
+    public enum Reorder { MoveTheirs, MoveAnotherBefore, ScorePracticeBefore, AddBefore, AddPracticeBefore, AddAfter }
+
+    [Theory]
+    [InlineData(Reorder.MoveTheirs, TeamStatus.Approved, false)]
+    [InlineData(Reorder.MoveTheirs, TeamStatus.Pending, false)] // it can still be approved
+    [InlineData(Reorder.MoveTheirs, TeamStatus.Eliminated, true)]
+    [InlineData(Reorder.MoveAnotherBefore, TeamStatus.Approved, false)]
+    [InlineData(Reorder.MoveAnotherBefore, TeamStatus.Eliminated, true)]
+    [InlineData(Reorder.ScorePracticeBefore, TeamStatus.Approved, false)]
+    [InlineData(Reorder.AddBefore, TeamStatus.Approved, false)]
+    [InlineData(Reorder.AddPracticeBefore, TeamStatus.Approved, true)]
+    [InlineData(Reorder.AddAfter, TeamStatus.Approved, true)]
+    public async Task No_team_is_made_to_skip_a_scored_round(Reorder change, TeamStatus status, bool allowed)
+    {
+        Round practice = null!;
+        var scene = await ArrangeAsync(s =>
+        {
+            s.Competition.Remove(s.Submission);
+            s.Team.Status = status;
+            practice = s.Competition.AddRound(isCalibration: true);
+            practice.RoundOrder = -1;
+            s.Competition.AddTeam(); // in no round yet, so it cannot skip one
+        });
+        Task<ServiceResult> Update(Round round, Action<UpdateRoundRequest> set) => WithAsync(db =>
+            Rounds(db).UpdateRoundAsync(scene.Event.EventId, round.RoundId, Unchanged(scene with { Round = round }, set)));
+
+        var result = change switch
+        {
+            Reorder.MoveTheirs => await Update(scene.Round, r => r.RoundOrder = 3),
+            Reorder.MoveAnotherBefore => await Update(scene.Final, r => r.RoundOrder = 0),
+            Reorder.ScorePracticeBefore => await Update(practice, r => r.IsCalibration = false),
+            _ => await CreateRoundAsync(
+                scene, change == Reorder.AddAfter ? 3 : 0, isPractice: change == Reorder.AddPracticeBefore)
+        };
+
+        Assert.Equal(allowed ? null : "TeamsWouldSkipRound", CodeOf(result));
+        Assert.Equal(allowed, result.Outcome is ServiceOutcome.Ok or ServiceOutcome.Created);
     }
 
     [Fact]

@@ -6,6 +6,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using SEAL.NET.Data;
 using SEAL.NET.Models.Entities;
+using SEAL.NET.Models.Enums;
 using SEAL.NET.Tests.Support;
 
 namespace SEAL.NET.Tests.Integration;
@@ -94,6 +95,7 @@ public class DatabaseStartupTests(PostgresFixture postgres)
     }
 
     private const string BeforeUniqueIndexes = "20260807150248_SyncMentorAssignmentUniqueIndex";
+    private const string BeforeJoiningUsers = "20261229120000_AddSubmissionRevision";
     private const string BeforeRevisions = "20261229090000_AddSubmissionAndRoundUniqueIndexes";
 
     /// <summary>A database as an earlier version left it. The scene is built first, so this runs Down as well.</summary>
@@ -236,6 +238,52 @@ public class DatabaseStartupTests(PostgresFixture postgres)
         Assert.Equal(1, (await db.Submissions.SingleAsync()).Revision);
         Assert.Equal([(-1, false, 0), (-1, true, 1), (1, false, 1)], (await db.Scores.ToListAsync())
             .Select(s => ((int)Math.Round((s.CreatedAt - submittedAt).TotalMinutes), s.IsLocked, s.SubmissionRevision)).Order());
+    }
+
+    [Fact]
+    public async Task Existing_join_requests_are_told_apart_from_invitations()
+    {
+        TeamInvitation invitation = null!;
+        ApplicationUser formerLeader = null!, invited = null!, applicant = null!;
+        var database = await CreateOldDatabaseAsync(BeforeJoiningUsers, c =>
+        {
+            (formerLeader, invited, applicant) = (c.AddUser(), c.AddUser(), c.AddUser());
+            invitation = c.Invite(c.AddTeam(), invited);
+        });
+        // The invited person had asked to join as well, and before the invitation was sent.
+        Task Ask(int id, Guid from, Guid to) => CopyAsync(database, "TeamInvitations", $"""
+            'Id', '{Id(id)}', 'InviterUserId', '{from}', 'InviteeUserId', '{to}',
+            'Message', 'Request to join your team.', 'CreatedAt', '2026-01-01T00:00:00Z'
+            """);
+        await Ask(1, invited.Id, invitation.InviterUserId);
+        await Ask(2, applicant.Id, formerLeader.Id);
+
+        await StartAsync(database);
+
+        await using var db = PostgresFixture.CreateContext(database);
+        Assert.Equal(
+            new[]
+            {
+                (invitation.Id, invited.Id, false, InvitationStatus.Pending),
+                (Guid.Parse(Id(1)), invited.Id, true, InvitationStatus.Cancelled),
+                (Guid.Parse(Id(2)), applicant.Id, true, InvitationStatus.Pending)
+            }.Order(),
+            (await db.TeamInvitations.ToListAsync()).Select(i => (i.Id, i.JoiningUserId, i.IsJoinRequest, i.Status)).Order());
+    }
+
+    [Fact]
+    public async Task Going_back_to_one_open_join_request_per_team_keeps_the_first()
+    {
+        var database = await CreateOldDatabaseAsync(BeforeJoiningUsers, c =>
+        {
+            var team = c.AddTeam();
+            c.AskToJoin(team, c.AddUser()).CreatedAt = DateTime.UtcNow.AddHours(-1);
+            c.AskToJoin(team, c.AddUser());
+        });
+
+        Assert.Equal(["0", "3"], await ReadAsync(database, """
+            SELECT "Status"::text AS "Value" FROM "TeamInvitations" ORDER BY "CreatedAt"
+            """));
     }
 
     private static async Task StartAsync(string connectionString)

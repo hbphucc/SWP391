@@ -77,10 +77,24 @@ public sealed class Competition
         {
             TeamId = team.TeamId,
             InviterUserId = team.LeaderId,
-            InviteeUserId = invitee.Id
+            InviteeUserId = invitee.Id,
+            JoiningUserId = invitee.Id
         };
         _db.Add(invitation);
         return invitation;
+    }
+
+    public TeamInvitation AskToJoin(Team team, ApplicationUser applicant)
+    {
+        var request = new TeamInvitation
+        {
+            TeamId = team.TeamId,
+            InviterUserId = applicant.Id,
+            InviteeUserId = team.LeaderId,
+            JoiningUserId = applicant.Id
+        };
+        _db.Add(request);
+        return request;
     }
 
     public Round AddRound(bool isCalibration = false)

@@ -159,3 +159,22 @@ test.each([
   const can = teamPermissions(team("x", event, { status, members: four.slice(0, size) }), user);
   expect([can.canModifyMembers, can.canKickMembers, can.canLeave]).toEqual(expected);
 });
+
+test("A join request is shown as one, whoever leads the team now", async () => {
+  const names = { teamId: "one", teamName: "Team one", status: "Pending", createdAt: "2027-01-01T00:00:00Z" };
+  const request = { ...names, id: "r", isJoinRequest: true, inviterUserId: "u1", inviterUserName: "Lan", inviteeUserId: "me", inviteeUserName: "Me" };
+  const invitation = { ...names, id: "i", isJoinRequest: false, inviterUserId: "u2", inviterUserName: "Huy", inviteeUserId: "me", inviteeUserName: "Me" };
+  const ownRequest = { ...request, id: "o", inviterUserId: "me", inviterUserName: "Me", inviteeUserId: "u3", inviteeUserName: "An" };
+  openPage(<MatchmakingView />, [team("one", "Published")], {
+    "GET /matchmaking/suggestions": { body: [] },
+    "GET /teams/invitations/received": { body: [request, invitation] },
+    "GET /teams/invitations/sent": { body: [ownRequest] },
+  });
+
+  await userEvent.click(await screen.findByText(/Received Invitations/));
+  expect(await screen.findByText("Applicant: Lan")).toBeInTheDocument();
+  expect(screen.getByText("Invited by: Huy")).toBeInTheDocument();
+  await userEvent.click(screen.getByText(/Sent Invitations/));
+  expect(await screen.findByText("(Leader: An)")).toBeInTheDocument(); // although the user is in that team
+  expect(screen.getByRole("button", { name: "Cancel Request" })).toBeInTheDocument();
+});

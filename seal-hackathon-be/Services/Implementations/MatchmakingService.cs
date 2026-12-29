@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using SEAL.NET.Data;
 using SEAL.NET.DTOs.Team;
@@ -169,6 +170,26 @@ namespace SEAL.NET.Services.Implementations
             return reasons;
         }
 
+        private static readonly Expression<Func<TeamInvitation, InvitationResponseDto>> ToResponse = ti =>
+            new InvitationResponseDto
+            {
+                Id = ti.Id,
+                TeamId = ti.TeamId,
+                TeamName = ti.Team.TeamName,
+                IsJoinRequest = ti.JoiningUserId == ti.InviterUserId,
+                InviterUserId = ti.InviterUserId,
+                InviterUserName = ti.InviterUser.FullName,
+                // The leader now, not the one the request was first sent to.
+                InviteeUserId = ti.JoiningUserId == ti.InviterUserId ? ti.Team.LeaderId : ti.InviteeUserId,
+                InviteeUserName = ti.JoiningUserId == ti.InviterUserId
+                    ? ti.Team.Leader.FullName
+                    : ti.InviteeUser.FullName,
+                Status = ti.Status.ToString(),
+                Message = ti.Message,
+                CreatedAt = ti.CreatedAt,
+                RespondedAt = ti.RespondedAt
+            };
+
         public async Task<ServiceResult> GetSentInvitationsAsync(Guid? currentUserIdRaw)
         {
             if (currentUserIdRaw == null) return ServiceResult.Unauthorized("Invalid authentication token.");
@@ -177,22 +198,9 @@ namespace SEAL.NET.Services.Implementations
             // What a team sent, for its members, plus the user's own requests to join others.
             var sent = await _context.TeamInvitations
                 .Where(ti => ti.InviterUserId == currentUserId ||
-                             (ti.InviterUserId == ti.Team.LeaderId && ti.Team.Members.Any(m => m.UserId == currentUserId)))
+                             (ti.JoiningUserId == ti.InviteeUserId && ti.Team.Members.Any(m => m.UserId == currentUserId)))
                 .OrderByDescending(ti => ti.CreatedAt)
-                .Select(ti => new InvitationResponseDto
-                {
-                    Id = ti.Id,
-                    TeamId = ti.TeamId,
-                    TeamName = ti.Team.TeamName,
-                    InviterUserId = ti.InviterUserId,
-                    InviterUserName = ti.InviterUser.FullName,
-                    InviteeUserId = ti.InviteeUserId,
-                    InviteeUserName = ti.InviteeUser.FullName,
-                    Status = ti.Status.ToString(),
-                    Message = ti.Message,
-                    CreatedAt = ti.CreatedAt,
-                    RespondedAt = ti.RespondedAt
-                })
+                .Select(ToResponse)
                 .ToListAsync();
 
             return ServiceResult.Ok(sent);
@@ -204,25 +212,11 @@ namespace SEAL.NET.Services.Implementations
             var currentUserId = currentUserIdRaw.Value;
 
             var received = await _context.TeamInvitations
-                .Include(ti => ti.Team)
-                .Include(ti => ti.InviteeUser)
-                .Include(ti => ti.InviterUser)
-                .Where(ti => ti.InviteeUserId == currentUserId)
+                .Where(ti => ti.JoiningUserId == ti.InviterUserId
+                    ? ti.Team.LeaderId == currentUserId
+                    : ti.InviteeUserId == currentUserId)
                 .OrderByDescending(ti => ti.CreatedAt)
-                .Select(ti => new InvitationResponseDto
-                {
-                    Id = ti.Id,
-                    TeamId = ti.TeamId,
-                    TeamName = ti.Team.TeamName,
-                    InviterUserId = ti.InviterUserId,
-                    InviterUserName = ti.InviterUser.FullName,
-                    InviteeUserId = ti.InviteeUserId,
-                    InviteeUserName = ti.InviteeUser.FullName,
-                    Status = ti.Status.ToString(),
-                    Message = ti.Message,
-                    CreatedAt = ti.CreatedAt,
-                    RespondedAt = ti.RespondedAt
-                })
+                .Select(ToResponse)
                 .ToListAsync();
 
             return ServiceResult.Ok(received);
@@ -265,9 +259,8 @@ namespace SEAL.NET.Services.Implementations
             return (result, invitation!);
         }
 
-        /// <summary>Someone asking to join is stored as an invitation to the leader.</summary>
-        private static bool IsJoinRequest(TeamInvitation invitation) =>
-            invitation.Team.LeaderId == invitation.InviteeUserId;
+        private static bool MayAnswer(TeamInvitation invitation, Guid? userId) =>
+            userId == (invitation.IsJoinRequest ? invitation.Team.LeaderId : invitation.InviteeUserId);
 
         private static void Close(TeamInvitation invitation, InvitationStatus status)
         {
@@ -280,12 +273,12 @@ namespace SEAL.NET.Services.Implementations
             if (currentUserIdRaw == null) return ServiceResult.Unauthorized("Invalid authentication token.");
 
             var (result, invitation) = await AnswerAsync(
-                id, ti => ti.InviteeUserId == currentUserIdRaw, TryAcceptAsync);
+                id, ti => MayAnswer(ti, currentUserIdRaw), TryAcceptAsync);
             if (result.Outcome != ServiceOutcome.Ok)
                 return result;
 
             var teamName = invitation.Team.TeamName;
-            if (IsJoinRequest(invitation))
+            if (invitation.IsJoinRequest)
                 await NotifyAsync(
                     invitation.InviterUserId,
                     "Join Request Accepted",
@@ -312,13 +305,12 @@ namespace SEAL.NET.Services.Implementations
             if (team.Members.Count >= EventRules.MaxTeamSize)
                 return ServiceResult.BadRequest($"This team is already full (maximum {EventRules.MaxTeamSize} members).");
 
-            var isJoinRequest = IsJoinRequest(invitation);
-            var joiningId = isJoinRequest ? invitation.InviterUserId : invitation.InviteeUserId;
+            var joiningId = invitation.JoiningUserId;
             await _context.Database.ExecuteSqlAsync(EventLock.PersonJoining(joiningId));
 
             var eventId = team.Category.EventId;
             if (await _context.TeamMembers.AnyAsync(tm => tm.UserId == joiningId && tm.Team!.Category.EventId == eventId))
-                return ServiceResult.BadRequest(isJoinRequest
+                return ServiceResult.BadRequest(invitation.IsJoinRequest
                     ? "This applicant has already joined another team in this event."
                     : "You have already joined another team in this event.");
 
@@ -327,7 +319,7 @@ namespace SEAL.NET.Services.Implementations
 
             // Whatever else this person was asked, or asked for, in the same event is settled.
             var others = await _context.TeamInvitations
-                .Where(ti => (ti.InviteeUserId == joiningId || ti.InviterUserId == joiningId) &&
+                .Where(ti => ti.JoiningUserId == joiningId &&
                              ti.Status == InvitationStatus.Pending &&
                              ti.Id != invitation.Id &&
                              ti.Team.Category.EventId == eventId)
@@ -337,25 +329,25 @@ namespace SEAL.NET.Services.Implementations
 
             await _context.SaveChangesAsync();
             return ServiceResult.OkMessage(
-                isJoinRequest ? "Join request accepted successfully." : "You have joined the team successfully.");
+                invitation.IsJoinRequest ? "Join request accepted successfully." : "You have joined the team successfully.");
         }
 
         public async Task<ServiceResult> RejectInvitationAsync(Guid? currentUserIdRaw, Guid id)
         {
             if (currentUserIdRaw == null) return ServiceResult.Unauthorized("Invalid authentication token.");
 
-            var (result, invitation) = await AnswerAsync(id, ti => ti.InviteeUserId == currentUserIdRaw, async ti =>
+            var (result, invitation) = await AnswerAsync(id, ti => MayAnswer(ti, currentUserIdRaw), async ti =>
             {
                 Close(ti, InvitationStatus.Rejected);
                 await _context.SaveChangesAsync();
                 return ServiceResult.OkMessage(
-                    IsJoinRequest(ti) ? "Join request rejected successfully." : "Invitation rejected successfully.");
+                    ti.IsJoinRequest ? "Join request rejected successfully." : "Invitation rejected successfully.");
             });
             if (result.Outcome != ServiceOutcome.Ok)
                 return result;
 
             var teamName = invitation.Team.TeamName;
-            if (IsJoinRequest(invitation))
+            if (invitation.IsJoinRequest)
                 await NotifyAsync(
                     invitation.InviterUserId,
                     "Join Request Declined",

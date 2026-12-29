@@ -3,7 +3,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/api";
 import { useNotifications } from "@/lib/useNotifications";
 import { useAuth } from "@/components/AuthProvider";
-import { useMyTeams } from "@/components/team/useMyTeams";
 import { App } from "antd";
 import type {
   ActivityItem,
@@ -53,7 +52,6 @@ export function useDashboardData() {
   const isAdmin = userRoles.includes("Admin");
   const canJudge = isAdmin || userRoles.includes("Judge");
   const isMemberish = userRoles.includes("Member") || userRoles.includes("TeamLeader");
-  const currentUserId = user?.id ?? null;
   const isMentorOrJudge = userRoles.includes("Mentor") || userRoles.includes("Judge");
 
   const { data: rawEvents = [], isLoading, error: eventsError } = useQuery({
@@ -65,7 +63,6 @@ export function useDashboardData() {
     queryKey: ["team-invitations-received"],
     queryFn: () => apiRequest<InvitationResponse[]>("/teams/invitations/received"),
   });
-  const { teams: myTeams } = useMyTeams();
   const { data: myRegistrations = [] } = useQuery({
     queryKey: ["my-registrations"],
     queryFn: () => apiRequest<string[]>("/Events/my-registrations"),
@@ -188,9 +185,8 @@ export function useDashboardData() {
     metrics,
     activities,
     deadlines,
-    myTeams,
     myRegistrations,
-    userRoles, isAdmin, canJudge, isMemberish, currentUserId,
+    userRoles, isAdmin, canJudge, isMemberish,
     handleAcceptInvite, handleDeclineInvite, handleRegisterEvent,
   };
 }

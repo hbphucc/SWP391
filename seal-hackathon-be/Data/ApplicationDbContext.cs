@@ -252,7 +252,7 @@ namespace SEAL.NET.Data
                 .HasConversion<int>();
 
             builder.Entity<TeamInvitation>()
-                .HasIndex(ti => new { ti.TeamId, ti.InviteeUserId })
+                .HasIndex(ti => new { ti.TeamId, ti.JoiningUserId })
                 .IsUnique()
                 .HasFilter("\"Status\" = 0");
 

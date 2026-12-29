@@ -34,6 +34,8 @@ export type InvitationResponse = {
   id: string;
   teamId: string;
   teamName: string;
+  /** Someone asking to join the team, rather than the team inviting them. */
+  isJoinRequest: boolean;
   inviterUserId: string;
   inviterUserName: string;
   inviteeUserId: string;
@@ -41,10 +43,4 @@ export type InvitationResponse = {
   status: string;
   message?: string;
   createdAt: string;
-};
-
-export type DashboardTeamSummary = {
-  teamId: string;
-  teamName: string;
-  leaderId: string;
 };
