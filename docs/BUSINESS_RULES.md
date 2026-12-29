@@ -41,7 +41,9 @@ Refusals carry `EventNotStarted`, `EventEnded` or `EventCancelled`.
 
 - The rules are the name, order, prompt, pass threshold, number of teams advancing, and whether it is practice.
 - Every round in an event has its own order. A new or moved round comes after the closed ones.
-- Scored rounds close in order. One cannot close while a competing team is still in an earlier round (`EarlierRoundOpen`).
+- Once teams have been placed in a round, no open scored round can end up before it, whether by adding, moving or changing a practice round (`TeamsWouldSkipRound`). They would never compete in it, and it would count as zero in their final score.
+- Scored rounds close in order. One cannot close while an earlier scored round is open or a competing team is still in an earlier round (`EarlierRoundOpen`).
+- A scored round closes only after its submission deadline (`SubmissionsOpen`), because teams without a project are eliminated. To close it sooner, move the deadline first. A practice round can end at any time.
 
 ## Submission and score
 
@@ -70,5 +72,9 @@ A team needs 3 to 5 members to be approved.
 ³ If fewer than 3 members remain, the team goes back to pending and has to be approved again.
 
 ⁴ Until the event is over. Teams can be created, and people added, invited or asked to join, only while registration is open. An invitation sent in time can still be accepted after that.
+
+An invitation is answered by the person invited. A request to join is answered by whoever leads the team at that moment, also after the leader has changed. There is one open invitation or request per person and team.
+
+A removal request is answered once. It can be approved only while the team is approved (`TeamNotApproved`), and rejected at any time.
 
 Going below 3 members through a removal is refused with `TeamTooSmall`. Once the event is over, no team changes.

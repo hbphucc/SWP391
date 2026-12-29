@@ -36,7 +36,7 @@ erDiagram
 
 `ScoreRules` is the only place that turns marks into scores and scores into an order. The ranking page, advancement, prizes and the scores shown to teams all use it, so they cannot disagree.
 
-A judge finalizes once every criterion has a mark, which locks all of them. A judge cannot score a team they mentor. A round closes only when every submitted project has a finalized score from at least one judge. After that it takes no more scores or submissions.
+A judge finalizes once every criterion has a mark, which locks all of them. A judge cannot score a team they mentor. A round closes only after its deadline, and when every submitted project has a finalized score from at least one judge. After that it takes no more scores or submissions.
 
 A round without criteria that give points cannot be closed, because every team would pass with zero. An event cannot be published or started until all its rounds have such criteria. Practice rounds decide nothing, so they are exempt, but an event needs at least one scored round.
 
@@ -60,6 +60,7 @@ Everything goes through the event's row. Work inside the event shares it: a scor
 - Someone accepting two invitations at once joins one team, and two people taking the last place leave the team at five.
 - Creating or joining a team while the event is cancelled either finishes first or is refused.
 - A member leaving while an admin approves never leaves an approved team with too few members.
+- A request to remove a member is either approved or rejected.
 - Sending a first submission twice at once keeps one.
 - Approving a team or adding criteria from templates cannot happen halfway through a closing.
 
