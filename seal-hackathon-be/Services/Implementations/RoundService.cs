@@ -542,7 +542,9 @@ namespace SEAL.NET.Services.Implementations
 
                         if (matchedPrize != null)
                         {
-                            item.Team.FinalPrize = $"{matchedPrize.Title} ({matchedPrize.Amount})";
+                            item.Team.FinalPrize = string.IsNullOrWhiteSpace(matchedPrize.Amount)
+                                ? matchedPrize.Title
+                                : $"{matchedPrize.Title} ({matchedPrize.Amount})";
                         }
 
                         if (!passedFinal)
@@ -578,7 +580,7 @@ namespace SEAL.NET.Services.Implementations
                             : !passedFinal
                             ? $"Your team {item.Team.TeamName} did not pass the final round of the {item.CategoryName} track. A score of {finalThreshold:F1} was required."
                             : matchedPrize != null
-                            ? $"Congratulations! Your team {item.Team.TeamName} finished in the Top {rank} of the {item.CategoryName} track. You have won the prize: {matchedPrize.Title} worth {matchedPrize.Amount}."
+                            ? $"Congratulations! Your team {item.Team.TeamName} finished in the Top {rank} of the {item.CategoryName} track. You have won the prize: {item.Team.FinalPrize}."
                             : $"Your team {item.Team.TeamName} has completed the competition in the Top {rank} of the {item.CategoryName} track.";
                             
                             notices.Add(new Notice(
