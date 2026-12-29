@@ -103,6 +103,9 @@ builder.Services.AddScoped<IEventRepository, EventRepository>();
 
 builder.Services.AddScoped<IEventService, EventService>();
 builder.Services.AddScoped<ITeamService, TeamService>();
+builder.Services.AddScoped<ITeamQueryService, TeamQueryService>();
+builder.Services.AddScoped<ITeamJoiningService, TeamJoiningService>();
+builder.Services.AddScoped<IKickRequestService, KickRequestService>();
 builder.Services.AddScoped<IScoreService, ScoreService>();
 builder.Services.AddScoped<IRankingService, RankingService>();
 builder.Services.AddScoped<IAnalyticsService, AnalyticsService>();

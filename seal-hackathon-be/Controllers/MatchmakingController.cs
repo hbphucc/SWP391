@@ -13,12 +13,12 @@ namespace SEAL.NET.Controllers
     public class MatchmakingController : ControllerBase
     {
         private readonly IMatchmakingService _matchmakingService;
-        private readonly ITeamService _teamService;
+        private readonly ITeamJoiningService _teamJoining;
 
-        public MatchmakingController(IMatchmakingService matchmakingService, ITeamService teamService)
+        public MatchmakingController(IMatchmakingService matchmakingService, ITeamJoiningService teamJoining)
         {
             _matchmakingService = matchmakingService;
-            _teamService = teamService;
+            _teamJoining = teamJoining;
         }
 
         private Guid? TryGetCurrentUserId()
@@ -41,7 +41,7 @@ namespace SEAL.NET.Controllers
 
         [HttpPost("teams/invitations")]
         public async Task<IActionResult> CreateInvitation([FromBody] CreateInvitationRequest request)
-            => this.ToActionResult(await _teamService.InviteMemberAsync(TryGetCurrentUserId().GetValueOrDefault(), request));
+            => this.ToActionResult(await _teamJoining.InviteMemberAsync(TryGetCurrentUserId().GetValueOrDefault(), request));
 
         [HttpGet("teams/invitations/sent")]
         public async Task<IActionResult> GetSentInvitations()
