@@ -19,8 +19,6 @@ namespace SEAL.NET.Services.Interfaces
         Task<ServiceResult> GetNotificationPreferencesAsync(string? userId);
         Task<ServiceResult> UpdateNotificationPreferencesAsync(string? userId, NotificationPreferencesRequest request);
         Task<ServiceResult> ChangePasswordAsync(string? userId, ChangePasswordRequest request);
-        Task<ServiceResult> ForgotPasswordAsync(ForgotPasswordRequest model);
-        Task<ServiceResult> ResetPasswordAsync(ResetPasswordRequest model);
         Task<ServiceResult> RequestRoleAsync(string? userId, string role);
     }
 }

@@ -9,9 +9,7 @@ using SEAL.NET.Models.Enums;
 using SEAL.NET.Services.Common;
 using SEAL.NET.Services.Interfaces;
 using System.IdentityModel.Tokens.Jwt;
-using System.Net.Mail;
 using System.Security.Claims;
-using System.Security.Cryptography;
 using System.Text;
 using Google.Apis.Auth;
 
@@ -20,9 +18,6 @@ namespace SEAL.NET.Services.Implementations
     public class AuthService : IAuthService
     {
         private const string AuthCookieName = "seal_token";
-        private const string PasswordResetLoginProvider = "PasswordReset";
-        private const string PasswordResetOtpTokenName = "OtpHash";
-        private const string PasswordResetOtpExpiryName = "OtpExpiresAt";
         private const long MaxAvatarSize = 2 * 1024 * 1024;
         private static readonly HashSet<string> AllowedAvatarContentTypes = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -35,7 +30,6 @@ namespace SEAL.NET.Services.Implementations
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly RoleManager<IdentityRole<Guid>> _roleManager;
         private readonly IConfiguration _configuration;
-        private readonly IEmailService _emailService;
         private readonly IHttpContextAccessor _httpContextAccessor;
         private readonly ILogger<AuthService> _logger;
 
@@ -44,7 +38,6 @@ namespace SEAL.NET.Services.Implementations
             UserManager<ApplicationUser> userManager,
             RoleManager<IdentityRole<Guid>> roleManager,
             IConfiguration configuration,
-            IEmailService emailService,
             IHttpContextAccessor httpContextAccessor,
             ILogger<AuthService> logger)
         {
@@ -52,7 +45,6 @@ namespace SEAL.NET.Services.Implementations
             _userManager = userManager;
             _roleManager = roleManager;
             _configuration = configuration;
-            _emailService = emailService;
             _httpContextAccessor = httpContextAccessor;
             _logger = logger;
         }
@@ -522,87 +514,6 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.OkMessage("Password changed successfully.");
         }
 
-        private const string OtpEmailFailedMessage = "Could not send the email. Please try again later.";
-
-        public async Task<ServiceResult> ForgotPasswordAsync(ForgotPasswordRequest model)
-        {
-            var user = await _userManager.FindByEmailAsync(model.Email);
-
-            if (user == null)
-                return ServiceResult.Ok(new { message = "If the email exists, an OTP has been sent." });
-
-            var otp = RandomNumberGenerator.GetInt32(100000, 1000000).ToString();
-            var expiresAt = DateTimeOffset.UtcNow.AddMinutes(10);
-
-            await _userManager.SetAuthenticationTokenAsync(
-                user,
-                PasswordResetLoginProvider,
-                PasswordResetOtpTokenName,
-                HashOtp(user.Email!, otp));
-
-            await _userManager.SetAuthenticationTokenAsync(
-                user,
-                PasswordResetLoginProvider,
-                PasswordResetOtpExpiryName,
-                expiresAt.ToString("O"));
-
-            try
-            {
-                await _emailService.SendPasswordResetOtpAsync(user.Email!, user.FullName, otp);
-            }
-            catch (InvalidOperationException ex)
-            {
-                _logger.LogError(ex, "Password-reset OTP email could not be sent (configuration error).");
-                await ClearPasswordResetOtpAsync(user);
-                return ServiceResult.ServerError(OtpEmailFailedMessage);
-            }
-            catch (SmtpException ex)
-            {
-                _logger.LogError(ex, "Password-reset OTP email could not be sent (SMTP failure).");
-                await ClearPasswordResetOtpAsync(user);
-                return ServiceResult.ServerError(OtpEmailFailedMessage);
-            }
-
-            return ServiceResult.Ok(new { message = "If the email exists, an OTP has been sent." });
-        }
-
-        public async Task<ServiceResult> ResetPasswordAsync(ResetPasswordRequest model)
-        {
-            var user = await _userManager.FindByEmailAsync(model.Email);
-
-            if (user == null)
-                return ServiceResult.BadRequest("Invalid OTP or email.");
-
-            var savedOtpHash = await _userManager.GetAuthenticationTokenAsync(
-                user,
-                PasswordResetLoginProvider,
-                PasswordResetOtpTokenName);
-
-            var expiryValue = await _userManager.GetAuthenticationTokenAsync(
-                user,
-                PasswordResetLoginProvider,
-                PasswordResetOtpExpiryName);
-
-            if (string.IsNullOrWhiteSpace(savedOtpHash) ||
-                string.IsNullOrWhiteSpace(expiryValue) ||
-                !DateTimeOffset.TryParse(expiryValue, out var expiresAt) ||
-                expiresAt < DateTimeOffset.UtcNow ||
-                savedOtpHash != HashOtp(user.Email!, model.Otp))
-            {
-                return ServiceResult.BadRequest("Invalid or expired OTP.");
-            }
-
-            var resetToken = await _userManager.GeneratePasswordResetTokenAsync(user);
-            var result = await _userManager.ResetPasswordAsync(user, resetToken, model.NewPassword);
-
-            if (!result.Succeeded)
-                return ServiceResult.BadRequest(result.Errors);
-
-            await ClearPasswordResetOtpAsync(user);
-
-            return ServiceResult.OkMessage("Password reset successfully.");
-        }
-
         private HttpResponse Response =>
             _httpContextAccessor.HttpContext?.Response
             ?? throw new InvalidOperationException("No active HTTP context.");
@@ -682,28 +593,6 @@ namespace SEAL.NET.Services.Implementations
             return Enum.TryParse<SameSiteMode>(configured, ignoreCase: true, out var sameSite)
                 ? sameSite
                 : SameSiteMode.Lax;
-        }
-
-        private string HashOtp(string email, string otp)
-        {
-            var secret = _configuration["Jwt:Key"] ?? string.Empty;
-            var input = $"{email.Trim().ToUpperInvariant()}:{otp}:{secret}";
-            var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(input));
-
-            return Convert.ToHexString(bytes);
-        }
-
-        private async Task ClearPasswordResetOtpAsync(ApplicationUser user)
-        {
-            await _userManager.RemoveAuthenticationTokenAsync(
-                user,
-                PasswordResetLoginProvider,
-                PasswordResetOtpTokenName);
-
-            await _userManager.RemoveAuthenticationTokenAsync(
-                user,
-                PasswordResetLoginProvider,
-                PasswordResetOtpExpiryName);
         }
 
         public async Task<ServiceResult> RequestRoleAsync(string? userId, string role)

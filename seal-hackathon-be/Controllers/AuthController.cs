@@ -13,10 +13,12 @@ namespace SEAL.NET.Controllers
     public class AuthController : ControllerBase
     {
         private readonly IAuthService _authService;
+        private readonly IPasswordResetService _passwordResetService;
 
-        public AuthController(IAuthService authService)
+        public AuthController(IAuthService authService, IPasswordResetService passwordResetService)
         {
             _authService = authService;
+            _passwordResetService = passwordResetService;
         }
 
         private string? CurrentUserId() => User.FindFirstValue(ClaimTypes.NameIdentifier);
@@ -81,12 +83,12 @@ namespace SEAL.NET.Controllers
         [HttpPost("forgot-password")]
         [EnableRateLimiting(RateLimitPolicies.Auth)]
         public async Task<IActionResult> ForgotPassword([FromBody] ForgotPasswordRequest model)
-            => this.ToActionResult(await _authService.ForgotPasswordAsync(model));
+            => this.ToActionResult(await _passwordResetService.SendCodeAsync(model));
 
         [HttpPost("reset-password")]
         [EnableRateLimiting(RateLimitPolicies.Auth)]
         public async Task<IActionResult> ResetPassword([FromBody] ResetPasswordRequest model)
-            => this.ToActionResult(await _authService.ResetPasswordAsync(model));
+            => this.ToActionResult(await _passwordResetService.ResetAsync(model));
 
         [HttpPost("request-mentor")]
         [Authorize]
