@@ -26,6 +26,8 @@ jobs:
       # The integration tests start their own PostgreSQL through Docker, which
       # GitHub's Ubuntu runners already have.
       - run: dotnet test seal-hackathon-be.Tests/SEAL.NET.Tests.csproj --configuration Release
+      - name: Alerts fire when they should
+        run: docker run --rm -v "$PWD/monitoring:/m:ro" -w /m --entrypoint promtool prom/prometheus:v3.17.0 test rules alerts.test.yml
 
   frontend:
     name: Frontend (lint + tests + build)

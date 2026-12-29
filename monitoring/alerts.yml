@@ -1,0 +1,33 @@
+groups:
+  - name: seal
+    rules:
+      - alert: BackendDown
+        expr: up{job="seal"} == 0
+        for: 2m
+        annotations:
+          summary: The backend does not answer, or refuses the metrics token.
+
+      # At least one error in twenty, and enough of them that it is not one unlucky visitor.
+      - alert: ManyErrors
+        expr: |
+          sum(rate(http_request_duration_seconds_count{code=~"5.."}[5m]))
+            / sum(rate(http_request_duration_seconds_count[5m])) > 0.05
+          and sum(increase(http_request_duration_seconds_count{code=~"5.."}[5m])) > 5
+        for: 2m
+        annotations:
+          summary: More than 5% of requests fail.
+
+      - alert: SlowAnswers
+        expr: |
+          histogram_quantile(0.95, sum by (le) (
+            rate(http_request_duration_seconds_bucket{endpoint!~"/health|/metrics"}[5m]))) > 1
+        for: 5m
+        annotations:
+          summary: One request in twenty takes longer than a second.
+
+      # Requests queue for a connection long before the database itself is busy.
+      - alert: WaitingForTheDatabase
+        expr: npgsql_db_client_connections_pending_requests > 0
+        for: 2m
+        annotations:
+          summary: Requests are waiting for a free database connection.
