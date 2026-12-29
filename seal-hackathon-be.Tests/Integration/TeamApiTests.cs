@@ -56,6 +56,13 @@ public sealed class TeamApiTests(PostgresFixture postgres)
 
     private static string? Text(JsonElement row, string property) => row.GetProperty(property).GetString();
 
+    /// <summary>Everything in the answer, to compare two. The members come in no particular order.</summary>
+    private static IEnumerable<string> Parts(JsonElement team) =>
+        team.EnumerateObject()
+            .Select(p => p.Name == "members"
+                ? string.Join(",", p.Value.EnumerateArray().Select(m => m.GetRawText()).Order())
+                : $"{p.Name}: {p.Value.GetRawText()}");
+
     private static bool IsNull(JsonElement row, string property) =>
         row.GetProperty(property).ValueKind == JsonValueKind.Null;
 
@@ -100,7 +107,7 @@ public sealed class TeamApiTests(PostgresFixture postgres)
         Assert.Equal(("Ongoing", "task.pdf"), (Text(page, "eventStatus"), Text(page, "promptFileName")));
         Assert.Equal(task.DocumentId, page.GetProperty("promptDocumentId").GetGuid());
 
-        Assert.Equal(page.GetRawText(), (await GetAsync(admin, path)).GetRawText());
+        Assert.Equal(Parts(page), Parts(await GetAsync(admin, path)));
         Assert.Equal(HttpStatusCode.Forbidden, (await outsider.GetAsync(path)).StatusCode);
         await RefusedAsync(HttpStatusCode.NotFound, "Team not found.", admin.GetAsync($"/api/teams/{Guid.NewGuid()}"));
 
@@ -156,7 +163,7 @@ public sealed class TeamApiTests(PostgresFixture postgres)
 
         Assert.Equivalent(new[] { inRound.TeamId, single.TeamId }, judged.Keys, strict: true);
         var row = judged[inRound.TeamId];
-        Assert.Equal(row.GetRawText(), mentored.GetRawText());
+        Assert.Equal(Parts(row), Parts(mentored));
         Assert.Equal((inRound.TeamName, "Approved"), (Text(row, "teamName"), Text(row, "status")));
         Assert.Equal(inRound.LeaderId, row.GetProperty("leaderId").GetGuid());
         Assert.Equal(("Web", "Test event"), (Text(row.GetProperty("category"), "categoryName"), Text(row.GetProperty("category"), "eventName")));
