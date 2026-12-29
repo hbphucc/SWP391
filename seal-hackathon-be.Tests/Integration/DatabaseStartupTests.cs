@@ -18,9 +18,6 @@ namespace SEAL.NET.Tests.Integration;
 [Collection(PostgresCollection.Name)]
 public class DatabaseStartupTests(PostgresFixture postgres)
 {
-    // RemovePlainPassword deliberately leaves this unused column in place.
-    private const string LeftoverColumn = "Users.PlainPassword character varying(100) null";
-
     [Fact]
     public async Task An_empty_database_ends_up_with_the_schema_the_code_expects()
     {
@@ -31,7 +28,7 @@ public class DatabaseStartupTests(PostgresFixture postgres)
 
         await StartAsync(actual);
 
-        Assert.Equal(await ReadColumnsAsync(expected), (await ReadColumnsAsync(actual)).Where(c => c != LeftoverColumn));
+        Assert.Equal(await ReadColumnsAsync(expected), await ReadColumnsAsync(actual));
         Assert.Equal(await ReadUniqueIndexesAsync(expected), await ReadUniqueIndexesAsync(actual));
         await AssertFullyMigratedAsync(actual);
     }
@@ -94,6 +91,23 @@ public class DatabaseStartupTests(PostgresFixture postgres)
         Assert.False(db.Database.HasPendingModelChanges());
     }
 
+    [Fact]
+    public async Task The_old_password_column_goes_and_the_accounts_stay()
+    {
+        var database = await postgres.CreateDatabaseAsync();
+        await StartAsync(database);
+        await using (var db = PostgresFixture.CreateContext(database))
+            await db.GetService<IMigrator>().MigrateAsync(BeforePasswordColumnGoes);
+        await ExecuteAsync(database, """UPDATE "Users" SET "PlainPassword" = 'left over';""");
+
+        await StartAsync(database);
+
+        Assert.DoesNotContain(await ReadColumnsAsync(database), c => c.Contains("PlainPassword"));
+        await using var after = PostgresFixture.CreateContext(database);
+        Assert.Equal("admin@example.test", (await after.Users.SingleAsync()).Email);
+    }
+
+    private const string BeforePasswordColumnGoes = "20261229150000_AddInvitationJoiningUser";
     private const string BeforeUniqueIndexes = "20260807150248_SyncMentorAssignmentUniqueIndex";
     private const string BeforeJoiningUsers = "20261229120000_AddSubmissionRevision";
     private const string BeforeRevisions = "20261229090000_AddSubmissionAndRoundUniqueIndexes";
