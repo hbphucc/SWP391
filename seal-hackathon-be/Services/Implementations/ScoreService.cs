@@ -93,6 +93,10 @@ namespace SEAL.NET.Services.Implementations
             if (existingScoresForJudge.Any(s => s.IsLocked))
                 return (ServiceResult.BadRequest("Scores have already been finalized and cannot be edited."), null);
 
+            var changed = RefuseIfChanged(submission, request.SubmissionRevision);
+            if (changed != null)
+                return (changed, null);
+
             var existingScore = existingScoresForJudge.FirstOrDefault(s =>
                 s.CriteriaId == request.CriteriaId);
 
@@ -101,6 +105,7 @@ namespace SEAL.NET.Services.Implementations
                 existingScore.ScoreValue = request.ScoreValue;
                 existingScore.Comment = request.Comment;
                 existingScore.CreatedAt = DateTime.UtcNow;
+                existingScore.SubmissionRevision = submission.Revision;
 
                 await _context.SaveChangesAsync();
                 return (ServiceResult.OkMessage("Score updated successfully."), new AuditEntry(
@@ -113,6 +118,7 @@ namespace SEAL.NET.Services.Implementations
                 SubmissionId = request.SubmissionId,
                 JudgeId = judgeId,
                 CriteriaId = request.CriteriaId,
+                SubmissionRevision = submission.Revision,
                 ScoreValue = request.ScoreValue,
                 Comment = request.Comment
             };
@@ -123,6 +129,15 @@ namespace SEAL.NET.Services.Implementations
                 "submit_score", "Score", score.ScoreId.ToString(),
                 $"Submitted score for team '{submission.Team?.TeamName}' in round '{submission.Round?.RoundName}'."));
         }
+
+        /// <summary>
+        /// The caller holds the submission's row, so it cannot change between this check and
+        /// the commit. A draft is refused too, or it would mark a project the judge has not seen.
+        /// </summary>
+        private static ServiceResult? RefuseIfChanged(Submission submission, int seenRevision) =>
+            submission.Revision == seenRevision
+                ? null
+                : ServiceResult.Conflict("SubmissionChanged", "This submission has changed. Reload it before scoring.");
 
         public async Task<ServiceResult> GetMyAssignedSubmissionsAsync(Guid judgeId)
         {
@@ -209,6 +224,8 @@ namespace SEAL.NET.Services.Implementations
                 DemoUrl = submission.DemoUrl,
                 SlideUrl = submission.SlideUrl,
                 SubmittedAt = submission.SubmittedAt,
+                SubmissionRevision = submission.Revision,
+                HasOutdatedDraft = existingScores.Any(s => !s.IsLocked && s.SubmissionRevision != submission.Revision),
                 IsLocked = isLocked,
                 Team = new EvaluationTeamDto
                 {
@@ -248,7 +265,8 @@ namespace SEAL.NET.Services.Implementations
                     else
                     {
                         var existing = scoresForCrit.FirstOrDefault(s => s.JudgeId == judgeId);
-                        scoreValue = existing?.ScoreValue;
+                        if (existing != null && (existing.IsLocked || existing.SubmissionRevision == submission.Revision))
+                            scoreValue = existing.ScoreValue;
                         comment = existing?.Comment;
                     }
 
@@ -329,6 +347,10 @@ namespace SEAL.NET.Services.Implementations
             if (existingScores.Any(s => s.IsLocked))
                 return (ServiceResult.BadRequest("Scores have already been finalized and cannot be edited."), null);
 
+            var changed = RefuseIfChanged(submission, request.SubmissionRevision);
+            if (changed != null)
+                return (changed, null);
+
             // Load criteria for this round to validate score ranges
             var roundCriteria = await _context.Criteria
                 .Where(c => c.RoundId == submission.RoundId)
@@ -360,9 +382,13 @@ namespace SEAL.NET.Services.Implementations
                 if (!ScoreRules.CanGivePoints(roundCriteria))
                     return (ServiceResult.BadRequest("This round has no criteria that give points yet, so scores cannot be finalized."), null);
 
-                // A missing mark would silently count as zero once locked.
+                // A missing mark would silently count as zero once locked. A draft mark for an
+                // earlier revision is as good as missing.
                 var scored = distinctScores.Select(s => s.CriteriaId)
-                    .Concat(existingScores.Select(s => s.CriteriaId)).ToHashSet();
+                    .Concat(existingScores
+                        .Where(s => s.SubmissionRevision == submission.Revision)
+                        .Select(s => s.CriteriaId))
+                    .ToHashSet();
                 var missing = roundCriteria.Where(c => !scored.Contains(c.CriteriaId)).Select(c => c.CriteriaName).ToList();
                 if (missing.Count > 0)
                     return (ServiceResult.BadRequest($"Score every criterion before finalizing. Missing: {string.Join(", ", missing)}."), null);
@@ -381,6 +407,7 @@ namespace SEAL.NET.Services.Implementations
                     existing.ScoreValue = item.ScoreValue;
                     existing.Comment = item.Comment;
                     existing.CreatedAt = DateTime.UtcNow;
+                    existing.SubmissionRevision = submission.Revision;
                 }
                 else
                 {
@@ -389,6 +416,7 @@ namespace SEAL.NET.Services.Implementations
                         SubmissionId = request.SubmissionId,
                         JudgeId = judgeId,
                         CriteriaId = item.CriteriaId,
+                        SubmissionRevision = submission.Revision,
                         ScoreValue = item.ScoreValue,
                         Comment = item.Comment,
                         IsLocked = request.Finalize

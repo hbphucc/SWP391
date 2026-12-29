@@ -15,6 +15,10 @@ namespace SEAL.NET.Models.Entities
         public decimal ScoreValue { get; set; }   
         public string? Comment { get; set; }
         public bool IsLocked { get; set; } = false;
+
+        /// <summary>The <see cref="Entities.Submission.Revision"/> this mark was given for.</summary>
+        public int SubmissionRevision { get; set; }
+
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
         [ForeignKey(nameof(SubmissionId))]

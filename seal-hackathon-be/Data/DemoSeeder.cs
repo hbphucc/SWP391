@@ -168,7 +168,7 @@ namespace SEAL.NET.Data
                 context.Add(new Score
                 {
                     Submission = submission, Judge = judge, Criteria = criteria, IsLocked = isLocked,
-                    ScoreValue = mark,
+                    ScoreValue = mark, SubmissionRevision = submission.Revision,
                     CreatedAt = submission.Round.SubmissionDeadline!.Value.AddHours(6)
                 });
         }

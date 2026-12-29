@@ -54,8 +54,8 @@ public class AdvanceRoundTests(PostgresFixture postgres)
         ApplicationDbContext db, Round round)
     {
         var notifications = new FakeNotificationService();
-        var service = new RoundService(db, notifications, NullLogger<RoundService>.Instance);
-        return (await service.AdvanceRoundAsync(round.RoundId), notifications);
+        var service = new RoundService(db, notifications, new FakeAuditLogService(), NullLogger<RoundService>.Instance);
+        return (await service.AdvanceRoundAsync(null, round.RoundId), notifications);
     }
 
     private static Task<ServiceResult> SubmitProjectAsync(
@@ -251,7 +251,7 @@ public class AdvanceRoundTests(PostgresFixture postgres)
                 own, new FakeNotificationService(), new FakeAuditLogService(), NullLogger<ScoreService>.Instance)
             .SaveEvaluationAsync(second.Id, new SaveEvaluationRequest
             {
-                SubmissionId = chaser.Submissions.Single().SubmissionId, Finalize = true,
+                SubmissionId = chaser.Submissions.Single().SubmissionId, SubmissionRevision = 1, Finalize = true,
                 Scores = [new SaveCriterionScoreDto { CriteriaId = criteria.CriteriaId, ScoreValue = 10 }]
             }, isAdmin: false);
         async Task<ServiceResult> Close(ApplicationDbContext own) => (await AdvanceAsync(own, round)).Result;
@@ -550,7 +550,7 @@ public class AdvanceRoundTests(PostgresFixture postgres)
                 own, new FakeNotificationService(), new FakeAuditLogService(), NullLogger<ScoreService>.Instance)
             .SaveEvaluationAsync(judge.Id, new SaveEvaluationRequest
             {
-                SubmissionId = submission.SubmissionId, Finalize = true,
+                SubmissionId = submission.SubmissionId, SubmissionRevision = 1, Finalize = true,
                 Scores = [new SaveCriterionScoreDto { CriteriaId = criteria.CriteriaId, ScoreValue = 7 }]
             }, isAdmin: false);
         Task<ServiceResult> Apply(ApplicationDbContext own) => ApplyAsync(own, round, template);
@@ -587,10 +587,11 @@ public class AdvanceRoundTests(PostgresFixture postgres)
         async Task<ServiceResult> ContinueAsync()
         {
             await using var own = postgres.CreateContext();
-            var events = new EventService(new EventRepository(own), own, NullLogger<EventService>.Instance);
+            var events = new EventService(
+                new EventRepository(own), own, new FakeAuditLogService(), NullLogger<EventService>.Instance);
             return status == EventStatus.Draft
-                ? await events.PublishEventAsync(competition.Event.EventId)
-                : await events.StartEventAsync(competition.Event.EventId);
+                ? await events.PublishEventAsync(null, competition.Event.EventId)
+                : await events.StartEventAsync(null, competition.Event.EventId);
         }
 
         Assert.Equal(ServiceOutcome.BadRequest, (await ContinueAsync()).Outcome); // nothing would be scored
@@ -619,8 +620,9 @@ public class AdvanceRoundTests(PostgresFixture postgres)
         await competition.SaveAsync();
 
         await using var request = postgres.CreateContext();
-        var result = await new RoundService(request, new BrokenNotificationService(), NullLogger<RoundService>.Instance)
-            .AdvanceRoundAsync(round.RoundId);
+        var result = await new RoundService(
+                request, new BrokenNotificationService(), new FakeAuditLogService(), NullLogger<RoundService>.Instance)
+            .AdvanceRoundAsync(null, round.RoundId);
 
         Assert.Equal(ServiceOutcome.Ok, result.Outcome);
         Assert.Equal(next.RoundId, (await StoredAsync(team)).CurrentRoundId);

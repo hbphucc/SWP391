@@ -157,6 +157,7 @@ public sealed class Competition
             JudgeId = judge.Id,
             CriteriaId = criteria.CriteriaId,
             ScoreValue = value,
+            SubmissionRevision = submission.Revision,
             IsLocked = isLocked
         });
     }

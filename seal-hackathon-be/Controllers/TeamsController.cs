@@ -51,7 +51,9 @@ namespace SEAL.NET.Controllers
         [HttpPost("{teamId:guid}/invitations")]
         [Authorize(Roles = "Member,TeamLeader")]
         public async Task<IActionResult> InviteMember(Guid teamId, [FromBody] AddTeamMemberByStudentCodeRequest request)
-            => this.ToActionResult(await _teamService.InviteMemberAsync(GetCurrentUserId(), teamId, request));
+            => this.ToActionResult(await _teamService.InviteMemberAsync(
+                GetCurrentUserId(),
+                new CreateInvitationRequest { TeamId = teamId, StudentCodeOrEmail = request.StudentCodeOrEmail }));
 
         [HttpPost("{teamId:guid}/members/{userId:guid}/kick-request")]
         [Authorize(Roles = "Member,TeamLeader")]

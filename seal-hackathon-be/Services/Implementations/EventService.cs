@@ -15,15 +15,20 @@ namespace SEAL.NET.Services.Implementations
     {
         private readonly IEventRepository _eventRepository;
         private readonly ApplicationDbContext _context;
+        private readonly IAuditLogService _auditLogService;
         private readonly ILogger<EventService> _logger;
 
         // The repository and this context resolve to the same scoped DbContext, so
         // attaching track-categories here and saving via the repository is atomic.
         public EventService(
-            IEventRepository eventRepository, ApplicationDbContext context, ILogger<EventService> logger)
+            IEventRepository eventRepository,
+            ApplicationDbContext context,
+            IAuditLogService auditLogService,
+            ILogger<EventService> logger)
         {
             _eventRepository = eventRepository;
             _context = context;
+            _auditLogService = auditLogService;
             _logger = logger;
         }
 
@@ -195,8 +200,10 @@ namespace SEAL.NET.Services.Implementations
             return (true, "Created successfully.", newEvent.EventId);
         }
 
-        public Task<ServiceResult> UpdateEventAsync(Guid id, UpdateEventRequest request) =>
-            ChangeEventAsync(id, eventItem => TryUpdateEventAsync(eventItem, request));
+        public Task<ServiceResult> UpdateEventAsync(Guid? actorUserId, Guid id, UpdateEventRequest request) =>
+            ChangeEventAsync(
+                id, eventItem => TryUpdateEventAsync(eventItem, request),
+                actorUserId, "update_event", $"Updated event {request.EventName}.");
 
         private async Task<ServiceResult> TryUpdateEventAsync(Event eventItem, UpdateEventRequest request)
         {
@@ -305,13 +312,21 @@ namespace SEAL.NET.Services.Implementations
 
         /// <summary>
         /// Loads the event while nobody else can change it, its rounds, or anything its
-        /// results depend on. Two admins pressing different buttons take turns this way.
+        /// results depend on. Two admins pressing different buttons take turns this way. The
+        /// audit entry is saved in the same transaction, so no change is ever missing from it.
         /// </summary>
-        private Task<ServiceResult> ChangeEventAsync(Guid id, Func<Event, Task<ServiceResult>> change) =>
+        private Task<ServiceResult> ChangeEventAsync(
+            Guid id, Func<Event, Task<ServiceResult>> change, Guid? actorUserId, string action, string description) =>
             LockedTransaction.RunAsync(_context, _logger, EventLock.ToChangeEvent(id), async () =>
             {
                 var eventItem = await _eventRepository.GetEventDetailAsync(id);
-                return eventItem == null ? ServiceResult.NotFound("Event not found.") : await change(eventItem);
+                if (eventItem == null)
+                    return ServiceResult.NotFound("Event not found.");
+
+                var result = await change(eventItem);
+                if (result.Outcome == ServiceOutcome.Ok)
+                    await _auditLogService.LogAsync(actorUserId, action, "Event", id.ToString(), description);
+                return result;
             });
 
         private async Task<ServiceResult> MoveToAsync(Event eventItem, EventStatus status, string message)
@@ -321,7 +336,7 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.OkMessage(message);
         }
 
-        public Task<ServiceResult> PublishEventAsync(Guid id) => ChangeEventAsync(id, async eventItem =>
+        public Task<ServiceResult> PublishEventAsync(Guid? actorUserId, Guid id) => ChangeEventAsync(id, async eventItem =>
         {
             if (eventItem.Status != EventStatus.Draft)
                 return ServiceResult.BadRequest("Only Draft events can be published.");
@@ -336,9 +351,9 @@ namespace SEAL.NET.Services.Implementations
             if (refusal != null) return ServiceResult.BadRequest(refusal);
 
             return await MoveToAsync(eventItem, EventStatus.Published, "Event published successfully.");
-        });
+        }, actorUserId, "publish_event", $"Published event {id}.");
 
-        public Task<ServiceResult> StartEventAsync(Guid id) => ChangeEventAsync(id, async eventItem =>
+        public Task<ServiceResult> StartEventAsync(Guid? actorUserId, Guid id) => ChangeEventAsync(id, async eventItem =>
         {
             if (eventItem.Status != EventStatus.Published)
                 return ServiceResult.BadRequest("Only Published events can be started.");
@@ -350,14 +365,14 @@ namespace SEAL.NET.Services.Implementations
             if (refusal != null) return ServiceResult.BadRequest(refusal);
 
             return await MoveToAsync(eventItem, EventStatus.Ongoing, "Event started successfully.");
-        });
+        }, actorUserId, "start_event", $"Started event {id}.");
 
         /// <summary>
         /// An event with teams left ends when its final round is closed, because only that
         /// ranks them and awards the prizes. This is for an event where nobody is left, for
         /// example when every team was eliminated before the final.
         /// </summary>
-        public Task<ServiceResult> CompleteEventAsync(Guid id) => ChangeEventAsync(id, async eventItem =>
+        public Task<ServiceResult> CompleteEventAsync(Guid? actorUserId, Guid id) => ChangeEventAsync(id, async eventItem =>
         {
             if (eventItem.Status != EventStatus.Ongoing)
                 return ServiceResult.BadRequest("Only Ongoing events can be completed.");
@@ -370,9 +385,9 @@ namespace SEAL.NET.Services.Implementations
                     $"{competing} team(s) are still competing. Close the final round to rank them and end the event, or cancel the event.");
 
             return await MoveToAsync(eventItem, EventStatus.Completed, "Event completed successfully.");
-        });
+        }, actorUserId, "complete_event", $"Completed event {id}.");
 
-        public Task<ServiceResult> CancelEventAsync(Guid id) => ChangeEventAsync(id, async eventItem =>
+        public Task<ServiceResult> CancelEventAsync(Guid? actorUserId, Guid id, string? reason) => ChangeEventAsync(id, async eventItem =>
         {
             if (eventItem.Status == EventStatus.Completed)
                 return ServiceResult.BadRequest("Completed events cannot be cancelled.");
@@ -381,7 +396,7 @@ namespace SEAL.NET.Services.Implementations
                 return ServiceResult.BadRequest("Event is already cancelled.");
 
             return await MoveToAsync(eventItem, EventStatus.Cancelled, "Event cancelled successfully.");
-        });
+        }, actorUserId, "cancel_event", $"Cancelled event {id}. Reason: {reason ?? "No reason provided"}.");
 
         public async Task<(bool Success, string Message)> RegisterForEventAsync(Guid eventId, Guid userId, string role)
         {

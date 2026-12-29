@@ -158,6 +158,11 @@ namespace SEAL.NET.Services.Implementations
                 submission = new Submission { TeamId = request.TeamId, RoundId = request.RoundId };
                 _context.Submissions.Add(submission);
             }
+            else
+            {
+                // A judge who still has the earlier version open must reload before scoring.
+                submission.Revision++;
+            }
 
             submission.RepositoryUrl = request.RepositoryUrl;
             submission.DemoUrl = request.DemoUrl;
@@ -296,8 +301,10 @@ namespace SEAL.NET.Services.Implementations
 
             var submissionIds = submissions.Select(s => s.SubmissionId).ToList();
 
+            // A draft for an earlier revision has to be given again, so it does not count as scored.
             var scoresQuery = _context.Scores
-                .Where(s => submissionIds.Contains(s.SubmissionId));
+                .Where(s => submissionIds.Contains(s.SubmissionId) &&
+                            (s.IsLocked || s.SubmissionRevision == s.Submission!.Revision));
 
             if (!isAdmin)
             {

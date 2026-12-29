@@ -101,6 +101,27 @@ public class TeamRosterTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Of_several_judges_the_same_one_is_shown_every_time()
+    {
+        var scene = await ArrangeAsync();
+        var ids = new[] { Guid.NewGuid(), Guid.NewGuid() }.OrderDescending().ToList();
+        await using var db = postgres.CreateContext();
+        foreach (var id in ids)
+        {
+            db.Add(new JudgeAssignment
+            {
+                AssignmentId = id, JudgeId = id == ids[0] ? scene.LeaderId : scene.MemberId,
+                RoundId = scene.Team.CurrentRoundId!.Value, CategoryId = scene.Team.CategoryId
+            });
+            await db.SaveChangesAsync(); // one by one, or EF Core sorts them
+        }
+
+        var mine = JsonSerializer.SerializeToElement((await TeamAsync(s => s.GetMyTeamsAsync(scene.LeaderId))).Body);
+
+        Assert.Equal(scene.MemberId, mine[0].GetProperty("judge").GetProperty("id").GetGuid());
+    }
+
+    [Fact]
     public async Task Naming_a_team_does_not_give_any_right_over_it()
     {
         var scene = await ArrangeAsync(teamStatus: TeamStatus.Pending);
@@ -113,7 +134,7 @@ public class TeamRosterTests(PostgresFixture postgres)
             [
                 s => s.UpdateTeamAsync(userId, id, new UpdateTeamRequest { TeamName = "Taken" }),
                 s => s.TransferLeaderAsync(userId, id, new TransferLeaderRequest { NewLeaderStudentCodeOrEmail = "x" }),
-                s => s.InviteMemberAsync(userId, id, new AddTeamMemberByStudentCodeRequest { StudentCodeOrEmail = "x" }),
+                s => s.InviteMemberAsync(userId, new CreateInvitationRequest { TeamId = id, StudentCodeOrEmail = "x" }),
                 s => s.RemoveMemberAsync(userId, id, scene.MemberId),
                 s => s.CreateKickRequestAsync(userId, id, scene.MemberId, new CreateKickRequestRequest { Reason = "x" })
             ];
@@ -125,8 +146,6 @@ public class TeamRosterTests(PostgresFixture postgres)
         await using var db = postgres.CreateContext();
         var matchmaking = new MatchmakingService(db, _notifications, NullLogger<MatchmakingService>.Instance);
         Assert.Equal(ServiceOutcome.NotFound, (await matchmaking.GetSuggestionsAsync(stranger, id)).Outcome);
-        Assert.Equal(ServiceOutcome.NotFound, (await matchmaking.CreateInvitationAsync(
-            stranger, new CreateInvitationRequest { TeamId = id, InviteeUserId = stranger })).Outcome);
         Assert.Equal((TeamStatus.Pending, 3), await StoredAsync(scene.Team));
     }
 
@@ -145,8 +164,8 @@ public class TeamRosterTests(PostgresFixture postgres)
         Assert.Contains(other.MemberId, suggested);
         Assert.DoesNotContain(scene.MemberId, suggested);
 
-        Assert.Equal(ServiceOutcome.Ok, (await matchmaking.CreateInvitationAsync(scene.LeaderId,
-            new CreateInvitationRequest { TeamId = scene.Team.TeamId, InviteeUserId = other.MemberId })).Outcome);
+        Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(s => s.InviteMemberAsync(scene.LeaderId,
+            new CreateInvitationRequest { TeamId = scene.Team.TeamId, InviteeUserId = other.MemberId }))).Outcome);
         Assert.Equal(scene.Team.TeamId, await db.TeamInvitations
             .Where(i => i.InviteeUserId == other.MemberId).Select(i => i.TeamId).SingleAsync());
     }
@@ -308,5 +327,55 @@ public class TeamRosterTests(PostgresFixture postgres)
             var expected = !allowed ? teamStatus : approve ? TeamStatus.Approved : TeamStatus.Rejected;
             Assert.Equal(expected, (await StoredAsync(scene.Team)).Status);
         }
+    }
+
+    [Theory]
+    [InlineData(EventStatus.Published, TeamStatus.Approved, true, null)]
+    [InlineData(EventStatus.Ongoing, TeamStatus.Active, true, null)]
+    [InlineData(EventStatus.Ongoing, TeamStatus.Pending, false, null)]
+    [InlineData(EventStatus.Completed, TeamStatus.Champion, false, "EventEnded")]
+    [InlineData(EventStatus.Completed, TeamStatus.Approved, false, "EventEnded")]
+    [InlineData(EventStatus.Cancelled, TeamStatus.Approved, false, "EventCancelled")]
+    public async Task Eliminating_a_team_does_not_rewrite_a_result(
+        EventStatus eventStatus, TeamStatus teamStatus, bool allowed, string? code)
+    {
+        var scene = await ArrangeAsync(eventStatus, teamStatus, change: s => s.Team.FinalRank = 1);
+        await using var db = postgres.CreateContext();
+
+        var result = await Admin(db).EliminateTeamAsync(
+            null, scene.Team.TeamId, new EliminateTeamRequest { Reason = "Broke the rules" });
+
+        Assert.Equal(allowed, result.Outcome == ServiceOutcome.Ok);
+        if (code != null) Assert.Equal(code, CodeOf(result));
+        Assert.Equal(allowed ? TeamStatus.Eliminated : teamStatus, (await StoredAsync(scene.Team)).Status);
+    }
+
+    // ---- Inviting ----
+
+    [Fact]
+    public async Task A_person_is_invited_once_by_id_code_or_email_with_the_message_of_the_leader()
+    {
+        ApplicationUser byId = null!, byEmail = null!;
+        var scene = await ArrangeAsync(teamStatus: TeamStatus.Pending, change: s =>
+            (byId, byEmail) = (s.Competition.AddUser(), s.Competition.AddUser()));
+        Task<ServiceResult> InviteAsync(CreateInvitationRequest request)
+        {
+            request.TeamId = scene.Team.TeamId;
+            return TeamAsync(s => s.InviteMemberAsync(scene.LeaderId, request));
+        }
+
+        Assert.Equal(ServiceOutcome.Ok, (await InviteAsync(new() { InviteeUserId = byId.Id, Message = " Join us " })).Outcome);
+        Assert.Equal(ServiceOutcome.Ok, (await InviteAsync(new() { StudentCodeOrEmail = byEmail.Email })).Outcome);
+        Assert.Equal([byId.Id, byEmail.Id], _notifications.Recipients);
+
+        Assert.Equal(ServiceOutcome.BadRequest, (await InviteAsync(new() { StudentCodeOrEmail = byId.Email })).Outcome);
+        Assert.Equal(ServiceOutcome.BadRequest, (await InviteAsync(new() { InviteeUserId = scene.MemberId })).Outcome);
+        Assert.Equal(ServiceOutcome.NotFound, (await InviteAsync(new())).Outcome);
+
+        await using var db = postgres.CreateContext();
+        var sent = await db.TeamInvitations.Where(i => i.TeamId == scene.Team.TeamId).ToDictionaryAsync(i => i.InviteeUserId, i => i.Message);
+        Assert.Equal(2, sent.Count);
+        Assert.Equal("Join us", sent[byId.Id]);
+        Assert.Contains(scene.Team.TeamName, sent[byEmail.Id]);
     }
 }

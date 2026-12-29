@@ -12,13 +12,18 @@ namespace SEAL.NET.Services.Implementations
     {
         private readonly ApplicationDbContext _context;
         private readonly INotificationService _notificationService;
+        private readonly IAuditLogService _auditLogService;
         private readonly ILogger<RoundService> _logger;
 
         public RoundService(
-            ApplicationDbContext context, INotificationService notificationService, ILogger<RoundService> logger)
+            ApplicationDbContext context,
+            INotificationService notificationService,
+            IAuditLogService auditLogService,
+            ILogger<RoundService> logger)
         {
             _context = context;
             _notificationService = notificationService;
+            _auditLogService = auditLogService;
             _logger = logger;
         }
 
@@ -291,14 +296,18 @@ namespace SEAL.NET.Services.Implementations
 
         private sealed record Notice(List<Guid> UserIds, string Title, string Message, string Type);
 
-        public async Task<ServiceResult> AdvanceRoundAsync(Guid roundId)
+        public async Task<ServiceResult> AdvanceRoundAsync(Guid? actorUserId, Guid roundId)
         {
             var notices = new List<Notice>();
             // Waits for scores and submissions being saved, and holds back new ones until the round is closed.
-            var result = await LockedTransaction.RunAsync(_context, _logger, EventLock.ToChangeRound(roundId), () =>
+            var result = await LockedTransaction.RunAsync(_context, _logger, EventLock.ToChangeRound(roundId), async () =>
             {
                 notices.Clear();
-                return TryAdvanceRoundAsync(roundId, notices);
+                var outcome = await TryAdvanceRoundAsync(roundId, notices);
+                // In the same transaction, so results never exist without a record of who gave them.
+                if (outcome.Outcome == ServiceOutcome.Ok)
+                    await AuditClosingAsync(actorUserId, roundId);
+                return outcome;
             });
 
             if (result.Outcome != ServiceOutcome.Ok)
@@ -310,6 +319,15 @@ namespace SEAL.NET.Services.Implementations
                     notice.UserIds, notice.Title, notice.Message, notice.Type));
 
             return result;
+        }
+
+        private async Task AuditClosingAsync(Guid? actorUserId, Guid roundId)
+        {
+            var round = await _context.Rounds.Include(r => r.Event).SingleAsync(r => r.RoundId == roundId);
+            var ended = round.Event.Status == EventStatus.Completed ? " and ended the event" : "";
+            await _auditLogService.LogAsync(
+                actorUserId, "close_round", "Round", roundId.ToString(),
+                $"Closed {round.RoundName} of event {round.Event.EventName}{ended}.");
         }
 
         /// <summary>

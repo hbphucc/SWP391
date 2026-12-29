@@ -10,6 +10,6 @@ namespace SEAL.NET.Services.Interfaces
         Task<ServiceResult> CreateRoundAsync(Guid eventId, CreateRoundRequest request);
         Task<ServiceResult> UpdateRoundAsync(Guid eventId, Guid roundId, UpdateRoundRequest request);
         Task<ServiceResult> DeleteRoundAsync(Guid eventId, Guid roundId);
-        Task<ServiceResult> AdvanceRoundAsync(Guid roundId);
+        Task<ServiceResult> AdvanceRoundAsync(Guid? actorUserId, Guid roundId);
     }
 }

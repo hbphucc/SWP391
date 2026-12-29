@@ -6,7 +6,6 @@ using SEAL.NET.Models.Entities;
 using SEAL.NET.Models.Enums;
 using SEAL.NET.Services.Common;
 using SEAL.NET.Services.Interfaces;
-using System.Data;
 
 namespace SEAL.NET.Services.Implementations
 {
@@ -117,19 +116,16 @@ namespace SEAL.NET.Services.Implementations
             return null;
         }
 
-        /// <summary>Returns a failing <see cref="ServiceResult"/>, or <c>null</c> when the member can be added.</summary>
-        private async Task<ServiceResult?> ValidateCanAddMemberAsync(Team team, Guid currentUserId, ApplicationUser user)
+        /// <summary>
+        /// Why this person cannot join the team, or <c>null</c> when they can. The caller has
+        /// checked that the leader is asking and that the team is waiting for approval.
+        /// </summary>
+        private async Task<ServiceResult?> RefuseNewMemberAsync(Team team, ApplicationUser user)
         {
-            if (team.LeaderId != currentUserId)
-                return ServiceResult.Forbidden();
+            if (team.Members.Count >= EventRules.MaxTeamSize)
+                return ServiceResult.BadRequest($"A team can have maximum {EventRules.MaxTeamSize} members.");
 
-            if (team.Status != TeamStatus.Pending)
-                return ServiceResult.BadRequest("Cannot modify members after team approval.");
-
-            if (team.Members.Count >= 5)
-                return ServiceResult.BadRequest("A team can have maximum 5 members.");
-
-            if (user.Id == currentUserId)
+            if (user.Id == team.LeaderId)
                 return ServiceResult.BadRequest("You cannot add yourself to your own team.");
 
             if (!user.IsApproved)
@@ -160,88 +156,49 @@ namespace SEAL.NET.Services.Implementations
 
         public async Task<ServiceResult> CreateTeamAsync(Guid leaderId, CreateTeamRequest request)
         {
-            // Same race as AddMemberAsync: two requests can both see that the leader has
-            // no team in this event before either one saves.
-            var strategy = _context.Database.CreateExecutionStrategy();
-            Team team = null!;
+            Team? team = null;
             List<Guid> invitedMemberIds = [];
+            ServiceResult result;
 
             try
             {
-                var failure = await strategy.ExecuteAsync(async () =>
-                {
-                    _context.ChangeTracker.Clear();
-                    await using var transaction =
-                        await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+                result = await LockedTransaction.RunAsync(
+                    _context, _logger, EventLock.ToCreateTeam(request.CategoryId, leaderId), async () =>
+                    {
+                        (var refusal, team, invitedMemberIds) = await TryCreateTeamAsync(leaderId, request);
+                        if (refusal != null)
+                            return refusal;
 
-                    var (error, created, invited) = await TryCreateTeamAsync(leaderId, request);
-                    if (error != null)
-                        return error;
-
-                    await _context.SaveChangesAsync();
-                    await transaction.CommitAsync();
-                    (team, invitedMemberIds) = (created!, invited);
-                    return null;
-                });
-
-                if (failure != null)
-                    return failure;
-            }
-            catch (Exception ex) when (PostgresErrors.IsSerializationFailure(ex))
-            {
-                _logger.LogWarning(ex, "Creating a team for leader {LeaderId} kept clashing with other requests.", leaderId);
-                return ServiceResult.ConcurrentUpdate();
+                        await _context.SaveChangesAsync();
+                        return ServiceResult.Ok(new
+                        {
+                            message = "Team registered successfully and invitations have been sent.",
+                            teamId = team!.TeamId,
+                            teamName = team.TeamName,
+                            status = team.Status.ToString()
+                        });
+                    });
             }
             catch (DbUpdateException ex) when (PostgresErrors.IsUniqueViolation(ex))
             {
-                // Another request took the name after the check above it.
+                // Another team was renamed to this after the check above it.
+                _context.ChangeTracker.Clear();
                 return ServiceResult.BadRequest("Team name already exists in this category.");
             }
 
-            // Notify invited members only after the team is persisted, so a notify
-            // failure can't make the caller think creation failed. One batch call
-            // instead of one save per member.
+            if (result.Outcome != ServiceOutcome.Ok)
+                return result;
+
             if (invitedMemberIds.Count > 0)
-            {
-                try
-                {
-                    await _notificationService.CreateForUsersAsync(
-                        invitedMemberIds,
-                        "Team Invitation",
-                        $"You have been invited to join team {team.TeamName}.",
-                        "team");
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Failed to notify invited members for team {TeamId}.", team.TeamId);
-                }
-            }
+                await NotifyAsync(invitedMemberIds, "Team Invitation", $"You have been invited to join team {team!.TeamName}.");
 
-            // Notify the mentor only after the row is persisted, so a notify failure
-            // can't make the caller think creation failed.
             if (request.MentorId.HasValue)
-            {
-                try
-                {
-                    await _notificationService.CreateAsync(
-                        request.MentorId.Value,
-                        "Mentor Invitation",
-                        $"Team {team.TeamName} invited you to be their mentor. Accept or decline from your dashboard.",
-                        "team");
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Failed to notify mentor {MentorId} about invitation for team {TeamId}.", request.MentorId.Value, team.TeamId);
-                }
-            }
+                await NotifyAsync(
+                    [request.MentorId.Value],
+                    "Mentor Invitation",
+                    $"Team {team!.TeamName} invited you to be their mentor. Accept or decline from your dashboard.");
 
-            return ServiceResult.Ok(new
-            {
-                message = "Team registered successfully and invitations have been sent.",
-                teamId = team.TeamId,
-                teamName = team.TeamName,
-                status = team.Status.ToString()
-            });
+            return result;
         }
 
         /// <summary>Checks the rules and stages the new team. The caller saves and commits.</summary>
@@ -475,6 +432,7 @@ namespace SEAL.NET.Services.Implementations
                         .Where(ja => ja.RoundId == team.CurrentRoundId && ja.CategoryId == team.CategoryId &&
                                      (ja.TeamId == null || ja.TeamId == team.TeamId))
                         .OrderByDescending(ja => ja.TeamId.HasValue)
+                        .ThenBy(ja => ja.AssignmentId) // of several, the same one on every page load
                         .FirstOrDefault()?.Judge
                     : null;
                 var promptId = team.Status is TeamStatus.Approved or TeamStatus.Active or TeamStatus.Champion
@@ -647,76 +605,67 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.Ok(result);
         }
 
-        public async Task<ServiceResult> InviteMemberAsync(
-            Guid currentUserId, Guid teamId, AddTeamMemberByStudentCodeRequest request)
+        /// <summary>
+        /// Both ways to invite come here, so neither can be used to get around a rule: by
+        /// student code or email from the team page, and by picking someone in matchmaking.
+        /// </summary>
+        public async Task<ServiceResult> InviteMemberAsync(Guid currentUserId, CreateInvitationRequest request)
         {
-            var team = await _context.Teams
-                .Include(t => t.Members)
-                .Include(t => t.Category)
-                .FirstOrDefaultAsync(t => t.TeamId == teamId);
+            var (inviteeId, teamName) = (Guid.Empty, "");
 
-            if (team == null)
-                return ServiceResult.NotFound("Team not found.");
-
-            if (team.LeaderId != currentUserId)
-                return ServiceResult.Forbidden();
-
-            var registrationValidation = await ValidateRegistrationOpenAsync(team.CategoryId);
-            if (registrationValidation != null)
-                return registrationValidation;
-
-            ApplicationUser? user;
-            try
+            var result = await ChangePendingTeamAsync(currentUserId, request.TeamId, async team =>
             {
-                user = await FindUserByStudentCodeOrEmailAsync(request.StudentCodeOrEmail);
-            }
-            catch (AmbiguousUserException)
-            {
-                return ServiceResult.BadRequest(AmbiguousUserMessage);
-            }
+                var registrationClosed = await ValidateRegistrationOpenAsync(team.CategoryId);
+                if (registrationClosed != null)
+                    return registrationClosed;
 
-            if (user == null)
-                return ServiceResult.NotFound("No active user found for that student code or email.");
+                ApplicationUser? user;
+                try
+                {
+                    user = request.InviteeUserId is { } id && id != Guid.Empty
+                        ? await _context.Users.FirstOrDefaultAsync(u => u.Id == id)
+                        : string.IsNullOrWhiteSpace(request.StudentCodeOrEmail)
+                            ? null
+                            : await FindUserByStudentCodeOrEmailAsync(request.StudentCodeOrEmail);
+                }
+                catch (AmbiguousUserException)
+                {
+                    return ServiceResult.BadRequest(AmbiguousUserMessage);
+                }
 
-            var validationResult = await ValidateCanAddMemberAsync(team, currentUserId, user);
-            if (validationResult != null)
-                return validationResult;
+                if (user == null)
+                    return ServiceResult.NotFound("No active user found for that student code or email.");
 
-            // Check if there is already a pending invitation
-            var existingPending = await _context.TeamInvitations
-                .AnyAsync(ti => ti.TeamId == team.TeamId && ti.InviteeUserId == user.Id && ti.Status == InvitationStatus.Pending);
+                var refusal = await RefuseNewMemberAsync(team, user);
+                if (refusal != null)
+                    return refusal;
 
-            if (existingPending)
-                return ServiceResult.BadRequest("You have already sent a pending invitation to this user.");
+                var alreadyInvited = await _context.TeamInvitations.AnyAsync(ti =>
+                    ti.TeamId == team.TeamId && ti.InviteeUserId == user.Id && ti.Status == InvitationStatus.Pending);
+                if (alreadyInvited)
+                    return ServiceResult.BadRequest("You have already sent a pending invitation to this user.");
 
-            var invitation = new TeamInvitation
-            {
-                TeamId = team.TeamId,
-                InviterUserId = currentUserId,
-                InviteeUserId = user.Id,
-                Status = InvitationStatus.Pending,
-                Message = $"Invitation to join team {team.TeamName}",
-                CreatedAt = DateTime.UtcNow
-            };
+                _context.TeamInvitations.Add(new TeamInvitation
+                {
+                    TeamId = team.TeamId,
+                    InviterUserId = currentUserId,
+                    InviteeUserId = user.Id,
+                    Status = InvitationStatus.Pending,
+                    Message = string.IsNullOrWhiteSpace(request.Message)
+                        ? $"Invitation to join team {team.TeamName}"
+                        : request.Message.Trim(),
+                    CreatedAt = DateTime.UtcNow
+                });
+                await _context.SaveChangesAsync();
 
-            _context.TeamInvitations.Add(invitation);
-            await _context.SaveChangesAsync();
+                (inviteeId, teamName) = (user.Id, team.TeamName);
+                return ServiceResult.OkMessage("Invitation sent successfully.");
+            });
 
-            try
-            {
-                await _notificationService.CreateAsync(
-                    user.Id,
-                    "Team Invitation",
-                    $"You have been invited to join team {team.TeamName}.",
-                    "team"
-                );
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to notify user {UserId} about invitation for team {TeamId}.", user.Id, team.TeamId);
-            }
+            if (result.Outcome == ServiceOutcome.Ok)
+                await NotifyAsync([inviteeId], "Team Invitation", $"You have been invited to join team {teamName}.");
 
-            return ServiceResult.OkMessage("Invitation sent successfully.");
+            return result;
         }
 
         public async Task<ServiceResult> LeaveTeamAsync(Guid currentUserId, Guid teamId)
@@ -848,84 +797,34 @@ namespace SEAL.NET.Services.Implementations
 
         public async Task<ServiceResult> AddMemberAsync(Guid currentUserId, Guid teamId, AddTeamMemberRequest request)
         {
-            // Two requests can both see a free seat before either one saves, which used
-            // to leave a team with six members. Serializable isolation makes PostgreSQL
-            // reject one of them; the execution strategy then runs it again, and the
-            // second time the size check sees the new member. This only protects against
-            // other serializable transactions, so AcceptInvitationAsync uses the same level.
-            var strategy = _context.Database.CreateExecutionStrategy();
-            var teamName = string.Empty;
+            var teamName = "";
 
-            try
+            var result = await ChangePendingTeamAsync(currentUserId, teamId, async team =>
             {
-                var failure = await strategy.ExecuteAsync(async () =>
-                {
-                    // A second run must not reuse entities loaded by the first one.
-                    _context.ChangeTracker.Clear();
-                    await using var transaction =
-                        await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+                var registrationClosed = await ValidateRegistrationOpenAsync(team.CategoryId);
+                if (registrationClosed != null)
+                    return registrationClosed;
 
-                    var (error, team) = await TryAddMemberAsync(currentUserId, teamId, request.UserId);
-                    if (error != null)
-                        return error;
+                await _context.Database.ExecuteSqlAsync(EventLock.PersonJoining(request.UserId));
+                var user = await _userManager.FindByIdAsync(request.UserId.ToString());
+                if (user == null)
+                    return ServiceResult.NotFound("User not found.");
 
-                    await _context.SaveChangesAsync();
-                    await transaction.CommitAsync();
-                    teamName = team!.TeamName;
-                    return null;
-                });
+                var refusal = await RefuseNewMemberAsync(team, user);
+                if (refusal != null)
+                    return refusal;
 
-                if (failure != null)
-                    return failure;
-            }
-            catch (Exception ex) when (PostgresErrors.IsSerializationFailure(ex))
-            {
-                _logger.LogWarning(ex, "Adding a member to team {TeamId} kept clashing with other requests.", teamId);
-                return ServiceResult.ConcurrentUpdate();
-            }
+                _context.TeamMembers.Add(new TeamMember { TeamId = team.TeamId, UserId = user.Id, Role = "Member" });
+                await _context.SaveChangesAsync();
 
-            // Sent after the commit, so a rolled-back attempt never notifies anyone.
-            await _notificationService.CreateAsync(
-                request.UserId,
-                "Added to team",
-                $"You were added to team {teamName}.",
-                "team");
-
-            return ServiceResult.OkMessage("Member added successfully.");
-        }
-
-        /// <summary>Checks the rules and stages the new member. The caller saves and commits.</summary>
-        private async Task<(ServiceResult? Error, Team? Team)> TryAddMemberAsync(
-            Guid currentUserId, Guid teamId, Guid userId)
-        {
-            var team = await _context.Teams
-                .Include(t => t.Members)
-                .Include(t => t.Category)
-                .FirstOrDefaultAsync(t => t.TeamId == teamId);
-
-            if (team == null)
-                return (ServiceResult.NotFound("Team not found."), null);
-
-            var registrationValidation = await ValidateRegistrationOpenAsync(team.CategoryId);
-            if (registrationValidation != null)
-                return (registrationValidation, null);
-
-            var user = await _userManager.FindByIdAsync(userId.ToString());
-            if (user == null)
-                return (ServiceResult.NotFound("User not found."), null);
-
-            var validationResult = await ValidateCanAddMemberAsync(team, currentUserId, user);
-            if (validationResult != null)
-                return (validationResult, null);
-
-            _context.TeamMembers.Add(new TeamMember
-            {
-                TeamId = team.TeamId,
-                UserId = userId,
-                Role = "Member"
+                teamName = team.TeamName;
+                return ServiceResult.OkMessage("Member added successfully.");
             });
 
-            return (null, team);
+            if (result.Outcome == ServiceOutcome.Ok)
+                await NotifyAsync([request.UserId], "Added to team", $"You were added to team {teamName}.");
+
+            return result;
         }
 
         public async Task<ServiceResult> RemoveMemberAsync(Guid currentUserId, Guid teamId, Guid userId)
@@ -993,6 +892,7 @@ namespace SEAL.NET.Services.Implementations
                     (ja.TeamId == team.TeamId ||
                      (ja.CategoryId == team.CategoryId && ja.TeamId == null)))
                 .OrderByDescending(ja => ja.TeamId.HasValue)
+                .ThenBy(ja => ja.AssignmentId)
                 .Include(ja => ja.Judge)
                 .Select(ja => ja.Judge)
                 .FirstOrDefaultAsync();

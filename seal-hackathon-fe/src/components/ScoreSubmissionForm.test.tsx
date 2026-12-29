@@ -7,7 +7,7 @@ import ScoreSubmissionForm from "./ScoreSubmissionForm";
 vi.mock("next/dynamic", () => ({ default: () => () => null })); // the chart needs a real canvas size
 
 const evaluation = {
-  submissionId: "s1", submittedAt: "2026-01-01T00:00:00Z", isLocked: false,
+  submissionId: "s1", submittedAt: "2026-01-01T00:00:00Z", isLocked: false, submissionRevision: 3, hasOutdatedDraft: false,
   criteria: [
     { criteriaId: "idea", criteriaName: "Idea", weight: 40, maxScore: 10, scoreValue: 5 },
     { criteriaId: "code", criteriaName: "Code", weight: 60, maxScore: 20, scoreValue: null },
@@ -16,11 +16,12 @@ const evaluation = {
 
 const SAVE = "POST /judge/scores/evaluation";
 
-type Setup = { save?: Reply; isLocked?: boolean; isClosed?: boolean };
+type Setup = { save?: Reply | (() => Reply); load?: () => Partial<typeof evaluation>; isLocked?: boolean; isClosed?: boolean };
 
-async function open({ save = { body: { message: "Saved." } }, isLocked = false, isClosed = false }: Setup = {}) {
+async function open({ save = { body: { message: "Saved." } }, load, isLocked = false, isClosed = false }: Setup = {}) {
+  const round = { roundId: "r1", roundName: "Final", isClosed };
   const api = fakeApi({
-    "GET /judge/scores/evaluation/s1": { body: { ...evaluation, isLocked, round: { roundId: "r1", roundName: "Final", isClosed } } },
+    "GET /judge/scores/evaluation/s1": () => ({ body: { ...evaluation, isLocked, round, ...load?.() } }),
     [SAVE]: save,
   });
   renderPage(<ScoreSubmissionForm submissionId="s1" backHref="/dashboard/judging" />);
@@ -52,7 +53,7 @@ test("a draft is saved without locking", async () => {
 
   expect(await screen.findByText("Saved.")).toBeInTheDocument();
   expect(api.sent(SAVE)[0].body).toEqual({
-    submissionId: "s1", finalize: false,
+    submissionId: "s1", submissionRevision: 3, finalize: false,
     scores: [
       { criteriaId: "idea", scoreValue: 5, comment: null },
       { criteriaId: "code", scoreValue: 15, comment: null },
@@ -96,6 +97,46 @@ test("scores stay editable when finalizing fails", async () => {
 
   expect(await screen.findByText("Try again.")).toBeInTheDocument();
   expect(screen.getByLabelText("Score for Code")).toBeEnabled();
+});
+
+test("a project that changed has to be reloaded before it can be scored", async () => {
+  const current = 4;
+  let saved = false;
+  const api = await open({
+    load: () => ({ submissionRevision: saved ? current : 3 }),
+    save: () => {
+      saved = true;
+      const { submissionRevision } = api.sent(SAVE).at(-1)!.body as { submissionRevision: number };
+      return submissionRevision === current
+        ? { body: { message: "Saved." } }
+        : { status: 409, body: { code: "SubmissionChanged", message: "This submission has changed." } };
+    },
+  });
+  score("Code", 15);
+  await userEvent.type(screen.getAllByRole("textbox")[1], "Clear structure");
+  await userEvent.click(screen.getByRole("button", { name: "Save Draft" }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent("The team has changed this project");
+  expect(screen.getByRole("button", { name: "Save Draft" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Finalize" })).toBeDisabled();
+  expect(screen.getByLabelText("Score for Code")).toHaveValue("15");
+
+  await userEvent.click(screen.getByRole("button", { name: "Reload" }));
+  await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  expect(screen.getByLabelText("Score for Code")).toHaveValue("0"); // given for the earlier version
+  expect(screen.getByDisplayValue("Clear structure")).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Save Draft" }));
+  expect(await screen.findByText("Saved.")).toBeInTheDocument();
+  expect(api.sent(SAVE).map((r) => (r.body as { submissionRevision: number }).submissionRevision)).toEqual([3, 4]);
+});
+
+test("a draft for an earlier version is pointed out until it is saved again", async () => {
+  await open({ load: () => ({ hasOutdatedDraft: true }) });
+  expect(screen.getByText(/changed this project since your draft/)).toBeInTheDocument();
+
+  await userEvent.click(screen.getByRole("button", { name: "Save Draft" }));
+  await waitFor(() => expect(screen.queryByText(/changed this project since your draft/)).not.toBeInTheDocument());
 });
 
 test("finalized scores open locked", async () => {

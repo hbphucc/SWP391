@@ -7,8 +7,8 @@ namespace SEAL.NET.Services.Common
     /// or its rounds takes it alone: it waits for work in progress, and whatever arrives
     /// later sees the new state.
     /// <para>
-    /// The event always comes first and the team or submission second, in separate
-    /// statements. Another order could leave two requests waiting for each other.
+    /// The event always comes first, then the team or submission, then a person, in
+    /// separate statements. Another order could leave two requests waiting for each other.
     /// </para>
     /// </summary>
     public static class EventLock
@@ -31,6 +31,38 @@ namespace SEAL.NET.Services.Common
             WHERE t."TeamId" = {teamId} FOR SHARE OF e;
             SELECT 1 FROM "Teams" WHERE "TeamId" = {teamId} FOR NO KEY UPDATE;
             """;
+
+        /// <summary>
+        /// The track too, so that two new teams cannot take the same name in different case. The
+        /// leader joins the team, see <see cref="PersonJoining"/>.
+        /// </summary>
+        public static FormattableString ToCreateTeam(Guid categoryId, Guid leaderId) =>
+            $"""
+            SELECT 1 FROM "Events" e JOIN "Categories" c ON c."EventId" = e."EventId"
+            WHERE c."CategoryId" = {categoryId} FOR SHARE OF e;
+            SELECT 1 FROM "Categories" WHERE "CategoryId" = {categoryId} FOR NO KEY UPDATE;
+            SELECT 1 FROM "Users" WHERE "Id" = {leaderId} FOR NO KEY UPDATE;
+            """;
+
+        /// <summary>Holds the team, so accepting, declining and cancelling an invitation take turns.</summary>
+        public static FormattableString ToAnswerInvitation(Guid invitationId) =>
+            $"""
+            SELECT 1 FROM "Events" e
+            JOIN "Categories" c ON c."EventId" = e."EventId"
+            JOIN "Teams" t ON t."CategoryId" = c."CategoryId"
+            JOIN "TeamInvitations" i ON i."TeamId" = t."TeamId"
+            WHERE i."Id" = {invitationId} FOR SHARE OF e;
+            SELECT 1 FROM "Teams" t JOIN "TeamInvitations" i ON i."TeamId" = t."TeamId"
+            WHERE i."Id" = {invitationId} FOR NO KEY UPDATE OF t;
+            """;
+
+        /// <summary>
+        /// Taken last, before checking that someone is in no other team of the event. The two
+        /// teams they could be joining at the same moment are different rows, but the person
+        /// is one.
+        /// </summary>
+        public static FormattableString PersonJoining(Guid userId) =>
+            $"""SELECT 1 FROM "Users" WHERE "Id" = {userId} FOR NO KEY UPDATE""";
 
         /// <summary>
         /// Holds the submission, so its links cannot change while a judge finalizes, and a

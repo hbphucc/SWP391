@@ -160,7 +160,6 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.OkMessage("Team rejected successfully.");
         }
 
-        /// <summary>Stays possible after the event, so an organiser can still disqualify a champion.</summary>
         public Task<ServiceResult> EliminateTeamAsync(Guid? actorUserId, Guid teamId, EliminateTeamRequest request) => ChangeTeamAsync(
             teamId,
             team => TryEliminateTeamAsync(actorUserId, team, request),
@@ -168,12 +167,15 @@ namespace SEAL.NET.Services.Implementations
 
         private async Task<ServiceResult> TryEliminateTeamAsync(Guid? actorUserId, Team team, EliminateTeamRequest request)
         {
+            // Its rank and prize would stay behind, and the teams below it would not move up.
+            var over = EventRules.RefuseIfOver(team.Category.Event.Status);
+            if (over != null)
+                return over;
+
             if (team.Status == TeamStatus.Eliminated)
                 return ServiceResult.BadRequest("Team is already eliminated.");
 
-            if (team.Status != TeamStatus.Approved &&
-                team.Status != TeamStatus.Active &&
-                team.Status != TeamStatus.Champion)
+            if (!EventRules.Competing.Contains(team.Status))
                 return ServiceResult.BadRequest("Only an approved team that is still in the competition can be eliminated.");
 
             team.Status = TeamStatus.Eliminated;

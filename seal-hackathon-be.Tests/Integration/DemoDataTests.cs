@@ -70,6 +70,7 @@ public sealed class DemoDataTests(PostgresFixture postgres)
         var response = await client.PostAsJsonAsync("/api/judge/scores/evaluation", new
         {
             submissionId = submission.SubmissionId,
+            submissionRevision = submission.Revision,
             finalize = true,
             scores = submission.Round.CriteriaList.Select(c => new { criteriaId = c.CriteriaId, scoreValue = 10 })
         });
@@ -78,8 +79,8 @@ public sealed class DemoDataTests(PostgresFixture postgres)
         Assert.Equal(["Calm Corner", "Pulse Point", "Med Minders", "Fit Folk"],
             (await RankingAsync()).Select(t => t.GetProperty("teamName").GetString()));
 
-        var rounds = new RoundService(db, new FakeNotificationService(), NullLogger<RoundService>.Instance);
-        Assert.Equal(ServiceOutcome.Ok, (await rounds.AdvanceRoundAsync(submission.RoundId)).Outcome);
+        var rounds = new RoundService(db, new FakeNotificationService(), new FakeAuditLogService(), NullLogger<RoundService>.Instance);
+        Assert.Equal(ServiceOutcome.Ok, (await rounds.AdvanceRoundAsync(null, submission.RoundId)).Outcome);
         Assert.Equal(["Calm Corner", "Pulse Point"], await db.Teams.AsNoTracking()
             .Where(t => t.CurrentRound!.EventId == DemoSeeder.JudgingEventId && t.CurrentRound.RoundName == "Final")
             .OrderBy(t => t.TeamName).Select(t => t.TeamName).ToListAsync());

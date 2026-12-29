@@ -230,8 +230,10 @@ namespace SEAL.NET.Services.Implementations
             var submissionByKey = submissions.ToDictionary(s => (s.RoundId, s.TeamId));
 
             var submissionIds = submissions.Select(s => s.SubmissionId).ToList();
+            // A draft for an earlier revision has to be given again, so the team is still to be judged.
             var myScores = await _context.Scores
-                .Where(s => s.JudgeId == judgeId && submissionIds.Contains(s.SubmissionId))
+                .Where(s => s.JudgeId == judgeId && submissionIds.Contains(s.SubmissionId) &&
+                            (s.IsLocked || s.SubmissionRevision == s.Submission!.Revision))
                 .Select(s => new
                 {
                     s.SubmissionId,

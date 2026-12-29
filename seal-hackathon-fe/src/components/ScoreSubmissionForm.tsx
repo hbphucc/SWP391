@@ -1,12 +1,12 @@
 "use client";
 /* eslint-disable react-hooks/set-state-in-effect */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Clock, MessageSquare, Lock, CheckCircle, ChevronLeft, Send, AlertCircle } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { App } from "antd";
-import { apiRequest } from "@/lib/api";
+import { ApiError, apiRequest } from "@/lib/api";
 import { ratioColor, scoreColor } from "@/lib/scoreColor";
 import styles from "./ScoreSubmissionForm.module.css";
 
@@ -30,6 +30,8 @@ type EvaluationData = {
   demoUrl?: string | null;
   slideUrl?: string | null;
   submittedAt: string;
+  submissionRevision: number;
+  hasOutdatedDraft?: boolean;
   isLocked: boolean;
   team?: { teamId: string; teamName: string; category: string } | null;
   round?: { roundId: string; roundName: string; passThreshold?: number; isClosed?: boolean } | null;
@@ -50,10 +52,16 @@ export default function ScoreSubmissionForm({ submissionId, backHref, readOnly =
   const [locked, setLocked] = useState(false);
   const [savingAction, setSavingAction] = useState<null | "draft" | "final">(null);
   const saving = savingAction !== null;
+  // The team changed the project while this form was open. What is typed stays on screen
+  // until the judge reloads, but it can no longer be saved.
+  const [changed, setChanged] = useState(false);
+  const [draftSaved, setDraftSaved] = useState(false);
+  // Comments take long to write, so a reload keeps them. The marks have to be given again.
+  const typedComments = useRef<Record<string, string>>({});
 
   const isLocked = locked || readOnly;
 
-  const { data = null, isLoading: loading, error } = useQuery({
+  const { data = null, isLoading: loading, isFetching, error, refetch } = useQuery({
     queryKey: ["judge-evaluation", submissionId],
     queryFn: () => apiRequest<EvaluationData>(`/judge/scores/evaluation/${submissionId}`),
   });
@@ -71,11 +79,20 @@ export default function ScoreSubmissionForm({ submissionId, backHref, readOnly =
     const initComments: Record<string, string> = {};
     data.criteria.forEach((c) => {
       initScores[c.criteriaId] = c.scoreValue ?? 0;
-      initComments[c.criteriaId] = c.comment ?? "";
+      initComments[c.criteriaId] = typedComments.current[c.criteriaId] || (c.comment ?? "");
     });
+    typedComments.current = {};
     setScores(initScores);
     setComments(initComments);
   }, [data]);
+
+  const reload = async () => {
+    typedComments.current = comments;
+    const { isSuccess } = await refetch();
+    if (!isSuccess) return;
+    setChanged(false);
+    setDraftSaved(false);
+  };
 
   const handleSave = async (finalize: boolean) => {
     if (!data || saving) return;
@@ -83,6 +100,7 @@ export default function ScoreSubmissionForm({ submissionId, backHref, readOnly =
     try {
       const payload = {
         submissionId: data.submissionId,
+        submissionRevision: data.submissionRevision,
         finalize,
         scores: data.criteria.map((c) => ({
           criteriaId: c.criteriaId,
@@ -96,8 +114,10 @@ export default function ScoreSubmissionForm({ submissionId, backHref, readOnly =
       });
       message.success(res.message);
       if (finalize) setLocked(true);
+      else setDraftSaved(true);
     } catch (err) {
-      message.error(err instanceof Error ? err.message : "Failed to save scores.");
+      if (err instanceof ApiError && err.code === "SubmissionChanged") setChanged(true);
+      else message.error(err instanceof Error ? err.message : "Failed to save scores.");
     } finally {
       setSavingAction(null);
     }
@@ -258,6 +278,20 @@ export default function ScoreSubmissionForm({ submissionId, backHref, readOnly =
               </div>
             )}
 
+            {!isLocked && changed && (
+              <div className={`${styles.lockNotice} ${styles.changedNotice}`} role="alert">
+                <AlertCircle size={14} />
+                <span>The team has changed this project since you opened it. Reload to score the current version. Your comments are kept, your scores are not.</span>
+                <button className="btn btn-secondary btn-sm" onClick={reload} disabled={isFetching}>Reload</button>
+              </div>
+            )}
+            {!isLocked && !changed && !draftSaved && data.hasOutdatedDraft && (
+              <div className={`${styles.lockNotice} ${styles.changedNotice}`} role="status">
+                <AlertCircle size={14} />
+                <span>The team has changed this project since your draft. Score it again; your comments are still here to check.</span>
+              </div>
+            )}
+
             {!hasCriteria ? (
               <div className={styles.noCriteriaState}>
                 <AlertCircle size={32} className={styles.noCriteriaIcon} />
@@ -323,10 +357,10 @@ export default function ScoreSubmissionForm({ submissionId, backHref, readOnly =
           {/* Sticky action bar at the bottom of the right column */}
           {hasCriteria && (!isLocked ? (
             <div className={`glass-card ${styles.actionBar}`}>
-              <button className={`btn btn-secondary ${styles.actionBtn}`} onClick={() => handleSave(false)} disabled={saving}>
+              <button className={`btn btn-secondary ${styles.actionBtn}`} onClick={() => handleSave(false)} disabled={saving || changed}>
                 {savingAction === "draft" ? <span className="spinner" /> : <><Send size={14} /> Save Draft</>}
               </button>
-              <button className={`btn btn-primary ${styles.actionBtn}`} onClick={confirmFinalize} disabled={saving}>
+              <button className={`btn btn-primary ${styles.actionBtn}`} onClick={confirmFinalize} disabled={saving || changed}>
                 {savingAction === "final" ? <span className="spinner" /> : <><Lock size={14} /> Finalize</>}
               </button>
             </div>

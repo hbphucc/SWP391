@@ -94,48 +94,148 @@ public class DatabaseStartupTests(PostgresFixture postgres)
     }
 
     private const string BeforeUniqueIndexes = "20260807150248_SyncMentorAssignmentUniqueIndex";
+    private const string BeforeRevisions = "20261229090000_AddSubmissionAndRoundUniqueIndexes";
 
-    /// <summary>A database from before the unique indexes, where one team has submitted twice.</summary>
-    private async Task<(string Database, Submission Old, Submission New)> CreateWithDoubleSubmissionAsync(bool oldIsScored)
+    /// <summary>A database as an earlier version left it. The scene is built first, so this runs Down as well.</summary>
+    private async Task<string> CreateOldDatabaseAsync(string lastMigration, Action<Competition> build)
     {
         var database = await postgres.CreateDatabaseAsync();
         await using var db = PostgresFixture.CreateContext(database);
-        await db.GetService<IMigrator>().MigrateAsync(BeforeUniqueIndexes);
-
+        await db.Database.MigrateAsync();
         var competition = new Competition(db);
-        var round = competition.AddRound();
-        var team = competition.AddTeam();
-        var old = competition.AddSubmission(team, round, DateTime.UtcNow.AddMinutes(-1));
-        var newer = competition.AddSubmission(team, round);
-        if (oldIsScored)
-            competition.AddScore(old, competition.AddJudge(round), competition.AddCriteria(round, 100, 10), 8);
+        build(competition);
         await competition.SaveAsync();
-        return (database, old, newer);
+        await db.GetService<IMigrator>().MigrateAsync(lastMigration);
+        return database;
     }
 
-    [Fact]
-    public async Task A_double_submission_nobody_scored_is_reduced_to_the_newest()
+    /// <summary>Copies a row and changes some columns, whatever columns the table has by now.</summary>
+    private static Task CopyAsync(string database, string table, string changes) => ExecuteAsync(database, $"""
+        INSERT INTO "{table}"
+        SELECT (jsonb_populate_record(NULL::"{table}", to_jsonb(t) || jsonb_build_object({changes}))).*
+        FROM (SELECT * FROM "{table}" LIMIT 1) t;
+        """);
+
+    private static string Id(int number) => $"00000000-0000-0000-0000-{number:D12}";
+
+    /// <summary>
+    /// One team submitted several times in one round. Each copy is a minute, and what a judge
+    /// gave it: "-" nothing, "d" a draft mark, "s" a finalized score.
+    /// </summary>
+    private async Task<string> CreateWithCopiesAsync(string copies)
     {
-        var (database, _, newer) = await CreateWithDoubleSubmissionAsync(oldIsScored: false);
+        var database = await CreateOldDatabaseAsync(BeforeUniqueIndexes, c =>
+        {
+            var round = c.AddRound();
+            var submission = c.AddSubmission(c.AddTeam(), round);
+            c.AddScore(submission, c.AddJudge(round), c.AddCriteria(round, 100, 10), 8);
+        });
+
+        foreach (var (copy, number) in copies.Split(' ').Select((copy, i) => (copy, i + 1)))
+        {
+            await CopyAsync(database, "Submissions",
+                $"""'SubmissionId', '{Id(number)}', 'SubmittedAt', '2026-01-01T00:0{copy[0]}:00Z'""");
+            if (copy[1] != '-')
+                await CopyAsync(database, "Scores",
+                    $"""'ScoreId', gen_random_uuid(), 'SubmissionId', '{Id(number)}', 'IsLocked', {(copy[1] == 's' ? "true" : "false")}""");
+        }
+
+        // The original only served as the template.
+        await ExecuteAsync(database, """
+            DELETE FROM "Scores" WHERE "SubmissionId"::text NOT LIKE '00000000-%';
+            DELETE FROM "Submissions" WHERE "SubmissionId"::text NOT LIKE '00000000-%';
+            """);
+        return database;
+    }
+
+    [Theory]
+    [InlineData("1- 2-", 2)]
+    [InlineData("2- 1-", 1)] // the newest, not the last one stored
+    [InlineData("1- 1-", 2)] // sent at the same moment: exactly one stays
+    [InlineData("1- 2- 3-", 3)]
+    [InlineData("1- 2d", 2)]
+    [InlineData("1- 2s", 2)]
+    [InlineData("1- 2- 3s", 3)]
+    public async Task Double_submissions_are_reduced_to_the_newest_when_no_older_one_has_a_score(string copies, int kept)
+    {
+        var database = await CreateWithCopiesAsync(copies);
 
         await StartAsync(database);
 
         await using var db = PostgresFixture.CreateContext(database);
-        Assert.Equal(newer.SubmissionId, (await db.Submissions.SingleAsync()).SubmissionId);
-        db.Add(new Submission { TeamId = newer.TeamId, RoundId = newer.RoundId });
+        var submission = await db.Submissions.SingleAsync();
+        Assert.Equal(Guid.Parse(Id(kept)), submission.SubmissionId);
+        Assert.Equal(copies.Split(' ')[kept - 1].EndsWith('-') ? 0 : 1, await db.Scores.CountAsync());
+        db.Add(new Submission { TeamId = submission.TeamId, RoundId = submission.RoundId });
         await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
     }
 
-    [Fact]
-    public async Task A_double_submission_with_a_score_stops_the_start_and_loses_nothing()
+    [Theory]
+    [InlineData("1d 2-", 1)]
+    [InlineData("1s 2-", 1)]
+    [InlineData("1s 2s", 2)]
+    [InlineData("1- 2s 3-", 1)] // the first could go, but nothing is removed unless all is clear
+    public async Task An_older_submission_with_a_score_stops_the_start_and_loses_nothing(string copies, int scores)
     {
-        var (database, _, _) = await CreateWithDoubleSubmissionAsync(oldIsScored: true);
+        var database = await CreateWithCopiesAsync(copies);
+
+        await AssertStartIsRefusedAsync(database, "IX_Submissions_TeamId_RoundId");
+
+        Assert.Equal([$"{copies.Split(' ').Length} {scores}"], await ReadAsync(database, """
+            SELECT (SELECT count(*) FROM "Submissions") || ' ' || (SELECT count(*) FROM "Scores") AS "Value"
+            """));
+    }
+
+    [Fact]
+    public async Task Two_rounds_with_the_same_order_stop_the_start_and_bring_everything_back()
+    {
+        // The double submission is removed and its index created before the rounds are looked at.
+        var database = await CreateWithCopiesAsync("1- 2-");
+        await CopyAsync(database, "Rounds", $"'RoundId', '{Id(9)}'");
+
+        await AssertStartIsRefusedAsync(database, "IX_Rounds_EventId_RoundOrder");
+
+        Assert.Equal(["2 2"], await ReadAsync(database, """
+            SELECT (SELECT count(*) FROM "Submissions") || ' ' || (SELECT count(*) FROM "Rounds") AS "Value"
+            """));
+    }
+
+    /// <summary>The start fails on this index and leaves the database at the version it had.</summary>
+    private static async Task AssertStartIsRefusedAsync(string database, string index)
+    {
+        var indexes = await ReadUniqueIndexesAsync(database);
 
         var failure = await Assert.ThrowsAnyAsync<Exception>(() => StartAsync(database));
 
-        Assert.Contains("IX_Submissions_TeamId_RoundId", failure.ToString());
+        Assert.Contains(index, failure.ToString());
+        Assert.Equal(indexes, await ReadUniqueIndexesAsync(database));
         await using var db = PostgresFixture.CreateContext(database);
-        Assert.Equal((2, 1), (await db.Submissions.CountAsync(), await db.Scores.CountAsync()));
+        Assert.Equal(BeforeUniqueIndexes, (await db.Database.GetAppliedMigrationsAsync()).Last());
+    }
+
+    [Fact]
+    public async Task Existing_drafts_stay_valid_only_if_the_project_did_not_change_after_them()
+    {
+        var submittedAt = DateTime.UtcNow.AddHours(-1);
+        var database = await CreateOldDatabaseAsync(BeforeRevisions, c =>
+        {
+            var round = c.AddRound();
+            var submission = c.AddSubmission(c.AddTeam(), round, submittedAt);
+            var judge = c.AddJudge(round);
+            foreach (var (minutes, isLocked) in new[] { (-1, false), (1, false), (-1, true) })
+                c.Add(new Score
+                {
+                    SubmissionId = submission.SubmissionId, JudgeId = judge.Id, IsLocked = isLocked,
+                    CriteriaId = c.AddCriteria(round, 10, 10).CriteriaId, CreatedAt = submittedAt.AddMinutes(minutes)
+                });
+        });
+
+        await StartAsync(database);
+
+        await using var db = PostgresFixture.CreateContext(database);
+        Assert.Equal(1, (await db.Submissions.SingleAsync()).Revision);
+        Assert.Equal([(-1, false, 0), (-1, true, 1), (1, false, 1)], (await db.Scores.ToListAsync())
+            .Select(s => ((int)Math.Round((s.CreatedAt - submittedAt).TotalMinutes), s.IsLocked, s.SubmissionRevision)).Order());
     }
 
     private static async Task StartAsync(string connectionString)

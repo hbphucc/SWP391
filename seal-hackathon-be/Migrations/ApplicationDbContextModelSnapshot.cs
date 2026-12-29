@@ -844,6 +844,9 @@ namespace SEAL.NET.Migrations
                     b.Property<Guid>("SubmissionId")
                         .HasColumnType("uuid");
 
+                    b.Property<int>("SubmissionRevision")
+                        .HasColumnType("integer");
+
                     b.HasKey("ScoreId");
 
                     b.HasIndex("CriteriaId");
@@ -873,6 +876,9 @@ namespace SEAL.NET.Migrations
                     b.Property<string>("RepositoryUrl")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
 
                     b.Property<Guid>("RoundId")
                         .HasColumnType("uuid");

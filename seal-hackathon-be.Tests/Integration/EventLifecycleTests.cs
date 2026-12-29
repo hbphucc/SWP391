@@ -1,7 +1,9 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using SEAL.NET.Data;
 using SEAL.NET.DTOs.Event;
+using SEAL.NET.DTOs.Judge;
 using SEAL.NET.DTOs.Round;
 using SEAL.NET.DTOs.Score;
 using SEAL.NET.DTOs.Submission;
@@ -10,6 +12,7 @@ using SEAL.NET.Models.Enums;
 using SEAL.NET.Repositories.Implementations;
 using SEAL.NET.Services.Common;
 using SEAL.NET.Services.Implementations;
+using SEAL.NET.Services.Interfaces;
 using SEAL.NET.Tests.Support;
 
 namespace SEAL.NET.Tests.Integration;
@@ -54,11 +57,11 @@ public class EventLifecycleTests(PostgresFixture postgres)
 
     private static string? CodeOf(ServiceResult result) => (result.Body as ApiError)?.Code;
 
-    private static EventService Events(ApplicationDbContext db) =>
-        new(new EventRepository(db), db, NullLogger<EventService>.Instance);
+    private static EventService Events(ApplicationDbContext db, IAuditLogService? audit = null) =>
+        new(new EventRepository(db), db, audit ?? new FakeAuditLogService(), NullLogger<EventService>.Instance);
 
-    private static RoundService Rounds(ApplicationDbContext db) =>
-        new(db, new FakeNotificationService(), NullLogger<RoundService>.Instance);
+    private static RoundService Rounds(ApplicationDbContext db, IAuditLogService? audit = null) =>
+        new(db, new FakeNotificationService(), audit ?? new FakeAuditLogService(), NullLogger<RoundService>.Instance);
 
     private static ScoreService Scores(ApplicationDbContext db) =>
         new(db, new FakeNotificationService(), new FakeAuditLogService(), NullLogger<ScoreService>.Instance);
@@ -73,17 +76,18 @@ public class EventLifecycleTests(PostgresFixture postgres)
                 SlideUrl = "https://example.com/slides.pdf"
             });
 
-    private static Task<ServiceResult> EvaluateAsync(ApplicationDbContext db, Scene scene, bool finalize = true) =>
+    private static Task<ServiceResult> EvaluateAsync(
+        ApplicationDbContext db, Scene scene, bool finalize = true, int? seen = null) =>
         Scores(db).SaveEvaluationAsync(scene.Judge.Id, new SaveEvaluationRequest
         {
-            SubmissionId = scene.Submission.SubmissionId, Finalize = finalize,
+            SubmissionId = scene.Submission.SubmissionId, SubmissionRevision = seen ?? scene.Submission.Revision, Finalize = finalize,
             Scores = [new SaveCriterionScoreDto { CriteriaId = scene.Criteria.CriteriaId, ScoreValue = 7 }]
         }, isAdmin: false);
 
-    private static Task<ServiceResult> ScoreOneAsync(ApplicationDbContext db, Scene scene) =>
+    private static Task<ServiceResult> ScoreOneAsync(ApplicationDbContext db, Scene scene, int? seen = null) =>
         Scores(db).SubmitScoreAsync(scene.Judge.Id, new CreateScoreRequest
         {
-            SubmissionId = scene.Submission.SubmissionId, CriteriaId = scene.Criteria.CriteriaId, ScoreValue = 7
+            SubmissionId = scene.Submission.SubmissionId, SubmissionRevision = seen ?? scene.Submission.Revision, CriteriaId = scene.Criteria.CriteriaId, ScoreValue = 7
         });
 
     private Task<EventStatus> StatusAsync(Scene scene) =>
@@ -112,7 +116,7 @@ public class EventLifecycleTests(PostgresFixture postgres)
         Assert.Equal(code, CodeOf(await WithAsync(db => SubmitAsync(db, scene))));
         Assert.Equal(code, CodeOf(await WithAsync(db => ScoreOneAsync(db, scene))));
         Assert.Equal(code, CodeOf(await WithAsync(db => EvaluateAsync(db, scene))));
-        Assert.Equal(code, CodeOf(await WithAsync(db => Rounds(db).AdvanceRoundAsync(scene.Round.RoundId))));
+        Assert.Equal(code, CodeOf(await WithAsync(db => Rounds(db).AdvanceRoundAsync(null, scene.Round.RoundId))));
 
         Assert.Null(await WithAsync(db => db.Submissions
             .Where(s => s.SubmissionId == scene.Submission.SubmissionId).Select(s => s.RepositoryUrl).SingleAsync()));
@@ -129,7 +133,7 @@ public class EventLifecycleTests(PostgresFixture postgres)
     {
         var scene = await ArrangeAsync(s => s.Team.Status = status);
 
-        var result = await WithAsync(db => Events(db).CompleteEventAsync(scene.Event.EventId));
+        var result = await WithAsync(db => Events(db).CompleteEventAsync(null, scene.Event.EventId));
 
         Assert.Equal(allowed ? null : "ResultsNotReady", CodeOf(result));
         Assert.Equal(allowed ? EventStatus.Completed : EventStatus.Ongoing, await StatusAsync(scene));
@@ -142,8 +146,8 @@ public class EventLifecycleTests(PostgresFixture postgres)
     {
         var scene = await ArrangeAsync(s => s.Final.IsCalibration = true, scored: true); // so the first round is the final
 
-        Task<ServiceResult> Close(ApplicationDbContext db) => Rounds(db).AdvanceRoundAsync(scene.Round.RoundId);
-        Task<ServiceResult> Cancel(ApplicationDbContext db) => Events(db).CancelEventAsync(scene.Event.EventId);
+        Task<ServiceResult> Close(ApplicationDbContext db) => Rounds(db).AdvanceRoundAsync(null, scene.Round.RoundId);
+        Task<ServiceResult> Cancel(ApplicationDbContext db) => Events(db).CancelEventAsync(null, scene.Event.EventId, null);
         var (first, second) = await SaveGate.OverlapAsync<ServiceResult>(
             postgres, closeIsFirst ? Close : Cancel, closeIsFirst ? Cancel : Close);
 
@@ -166,10 +170,22 @@ public class EventLifecycleTests(PostgresFixture postgres)
 
         var (cancel, work) = await SaveGate.OverlapAsync(
             postgres,
-            db => Events(db).CancelEventAsync(scene.Event.EventId),
+            db => Events(db).CancelEventAsync(null, scene.Event.EventId, null),
             db => kind == Work.Submit ? SubmitAsync(db, scene) : EvaluateAsync(db, scene));
 
         Assert.Equal((ServiceOutcome.Ok, "EventCancelled"), (cancel.Outcome, CodeOf(work)));
+    }
+
+    private static UpdateEventRequest UpdateOf(Event stored, Action<UpdateEventRequest> change)
+    {
+        var request = new UpdateEventRequest
+        {
+            EventName = stored.EventName,
+            RegistrationStartDate = stored.RegistrationStartDate, RegistrationEndDate = stored.RegistrationEndDate,
+            StartDate = stored.StartDate, EndDate = stored.EndDate, TrackIds = []
+        };
+        change(request);
+        return request;
     }
 
     [Fact]
@@ -177,14 +193,10 @@ public class EventLifecycleTests(PostgresFixture postgres)
     {
         var scene = await ArrangeAsync(s => s.Event.Status = EventStatus.Completed);
         var stored = await WithAsync(db => db.Events.SingleAsync(e => e.EventId == scene.Event.EventId));
-        UpdateEventRequest Request(DateTime endDate, params Guid[] tracks) => new()
-        {
-            EventName = stored.EventName, Description = "The winners",
-            RegistrationStartDate = stored.RegistrationStartDate, RegistrationEndDate = stored.RegistrationEndDate,
-            StartDate = stored.StartDate, EndDate = endDate, TrackIds = [.. tracks]
-        };
+        UpdateEventRequest Request(DateTime endDate, params Guid[] tracks) =>
+            UpdateOf(stored, r => (r.Description, r.EndDate, r.TrackIds) = ("The winners", endDate, [.. tracks]));
         Task<ServiceResult> Update(UpdateEventRequest request) =>
-            WithAsync(db => Events(db).UpdateEventAsync(scene.Event.EventId, request));
+            WithAsync(db => Events(db).UpdateEventAsync(null, scene.Event.EventId, request));
 
         Assert.Equal("EventEnded", CodeOf(await Update(Request(stored.EndDate.AddDays(1)))));
         Assert.Equal("EventEnded", CodeOf(await Update(Request(stored.EndDate, Guid.NewGuid()))));
@@ -336,7 +348,7 @@ public class EventLifecycleTests(PostgresFixture postgres)
             finalist.CurrentRoundId = s.Final.RoundId;
         });
 
-        var result = await WithAsync(db => Rounds(db).AdvanceRoundAsync(scene.Final.RoundId));
+        var result = await WithAsync(db => Rounds(db).AdvanceRoundAsync(null, scene.Final.RoundId));
 
         Assert.Equal(code, CodeOf(result));
         Assert.Equal(code == null ? EventStatus.Completed : EventStatus.Ongoing, await StatusAsync(scene));
@@ -352,7 +364,7 @@ public class EventLifecycleTests(PostgresFixture postgres)
             s.Competition.AddCriteria(last, weight: 100, maxScore: 10);
         }, scored: true);
 
-        Assert.Equal(ServiceOutcome.Ok, (await WithAsync(db => Rounds(db).AdvanceRoundAsync(scene.Round.RoundId))).Outcome);
+        Assert.Equal(ServiceOutcome.Ok, (await WithAsync(db => Rounds(db).AdvanceRoundAsync(null, scene.Round.RoundId))).Outcome);
 
         Assert.Equal(3, await WithAsync(db => db.Teams
             .Where(t => t.TeamId == scene.Team.TeamId).Select(t => t.CurrentRound!.RoundOrder).SingleAsync()));
@@ -373,7 +385,7 @@ public class EventLifecycleTests(PostgresFixture postgres)
         DateTime? justPassed = DateTime.UtcNow.AddMinutes(-1);
         await WithAsync(db => db.Rounds.Where(r => r.RoundId == scene.Round.RoundId)
             .ExecuteUpdateAsync(r => r.SetProperty(x => x.SubmissionDeadline, justPassed)));
-        Assert.Equal(ServiceOutcome.Ok, (await WithAsync(db => EvaluateAsync(db, scene))).Outcome);
+        Assert.Equal(ServiceOutcome.Ok, (await WithAsync(db => EvaluateAsync(db, scene, seen: 2))).Outcome);
     }
 
     [Theory]
@@ -389,9 +401,136 @@ public class EventLifecycleTests(PostgresFixture postgres)
         var (first, second) = await SaveGate.OverlapAsync<ServiceResult>(
             postgres, judgeIsFirst ? Finalize : Edit, judgeIsFirst ? Edit : Finalize);
 
-        Assert.Equal((ServiceOutcome.Ok, judgeIsFirst ? "SubmissionScored" : null), (first.Outcome, CodeOf(second)));
+        Assert.Equal((ServiceOutcome.Ok, judgeIsFirst ? "SubmissionScored" : "SubmissionChanged"), (first.Outcome, CodeOf(second)));
         var url = await WithAsync(db => db.Submissions
             .Where(s => s.SubmissionId == scene.Submission.SubmissionId).Select(s => s.RepositoryUrl).SingleAsync());
         Assert.Equal(judgeIsFirst ? null : "https://github.com/example/edited", url);
+    }
+
+    [Fact]
+    public async Task A_judge_cannot_finalize_a_submission_that_changed_after_review()
+    {
+        var scene = await ArrangeAsync();
+        var seen = (await SeenAsync(scene)).SubmissionRevision;
+        Assert.Equal(ServiceOutcome.Ok, (await WithAsync(db => SubmitAsync(db, scene))).Outcome);
+
+        Assert.Equal("SubmissionChanged", CodeOf(await WithAsync(db => EvaluateAsync(db, scene, seen: seen))));
+        // Drafts too, or the next check would take them for marks of the new version.
+        Assert.Equal("SubmissionChanged", CodeOf(await WithAsync(db => EvaluateAsync(db, scene, finalize: false, seen))));
+        Assert.Equal("SubmissionChanged", CodeOf(await WithAsync(db => ScoreOneAsync(db, scene, seen))));
+        Assert.False(await WithAsync(db => db.Scores.AnyAsync(s => s.JudgeId == scene.Judge.Id)));
+
+        seen = (await SeenAsync(scene)).SubmissionRevision;
+        Assert.Equal(ServiceOutcome.Ok, (await WithAsync(db => EvaluateAsync(db, scene, seen: seen))).Outcome);
+    }
+
+    [Fact]
+    public async Task Draft_scores_are_not_reused_for_a_new_submission_revision()
+    {
+        Criteria second = null!;
+        var scene = await ArrangeAsync(s => second = s.Competition.AddCriteria(s.Round, weight: 50, maxScore: 10));
+        Task<ServiceResult> SaveAsync(bool finalize, int seen, params Criteria[] marked) =>
+            WithAsync(db => Scores(db).SaveEvaluationAsync(scene.Judge.Id, new SaveEvaluationRequest
+            {
+                SubmissionId = scene.Submission.SubmissionId, SubmissionRevision = seen, Finalize = finalize,
+                Scores = [.. marked.Select(c => new SaveCriterionScoreDto { CriteriaId = c.CriteriaId, ScoreValue = 7, Comment = "Good" })]
+            }, isAdmin: false));
+        async Task<(bool Outdated, decimal?[] Marks, string Queue, int ToJudge)> ShownAsync()
+        {
+            var form = await SeenAsync(scene);
+            Assert.All(form.Criteria, c => Assert.Equal("Good", c.Comment)); // still there to check
+            var queue = JsonSerializer.SerializeToElement((await WithAsync(db =>
+                new SubmissionService(db, new FakeNotificationService(), new FakeAuditLogService(), NullLogger<SubmissionService>.Instance)
+                    .GetScoringQueueAsync(scene.Judge.Id, isAdmin: false))).Body);
+            var toJudge = (List<JudgeAssignedTeamDto>)(await WithAsync(db =>
+                new JudgeDashboardService(db).GetAssignedTeamsAsync(scene.Judge.Id, null, null, "notjudged", null))).Body!;
+            return (form.HasOutdatedDraft, [.. form.Criteria.Select(c => c.ScoreValue)],
+                queue[0].GetProperty("status").GetString()!, toJudge.Count);
+        }
+
+        Assert.Equal(ServiceOutcome.Ok, (await SaveAsync(finalize: false, 1, scene.Criteria, second)).Outcome);
+        var before = await ShownAsync();
+        Assert.Equal((false, "scored", 0), (before.Outdated, before.Queue, before.ToJudge));
+        Assert.Equal([7m, 7m], before.Marks);
+
+        Assert.Equal(ServiceOutcome.Ok, (await WithAsync(db => SubmitAsync(db, scene))).Outcome);
+        var after = await ShownAsync();
+        Assert.Equal((true, "pending", 1), (after.Outdated, after.Queue, after.ToJudge));
+        Assert.Equal([null, null], after.Marks);
+
+        // Marking one criterion again does not bring back the old mark of the other.
+        Assert.Equal(ServiceOutcome.BadRequest, (await SaveAsync(finalize: true, 2, scene.Criteria)).Outcome);
+        Assert.Equal(ServiceOutcome.Ok, (await WithAsync(db => ScoreOneAsync(db, scene, seen: 2))).Outcome);
+        Assert.True((await SeenAsync(scene)).HasOutdatedDraft);
+        Assert.Equal(ServiceOutcome.BadRequest, (await SaveAsync(finalize: true, 2)).Outcome);
+
+        Assert.Equal(ServiceOutcome.Ok, (await SaveAsync(finalize: true, 2, second)).Outcome);
+        Assert.Equal([(2, true), (2, true)], await WithAsync(async db =>
+            (await db.Scores.Where(s => s.JudgeId == scene.Judge.Id).ToListAsync()).Select(s => (s.SubmissionRevision, s.IsLocked)).ToList()));
+    }
+
+    private Task<ScoreEvaluationResponse> SeenAsync(Scene scene) => WithAsync(async db =>
+        (ScoreEvaluationResponse)(await Scores(db).GetEvaluationAsync(
+            scene.Judge.Id, scene.Submission.SubmissionId, isAdmin: false)).Body!);
+
+    // ---- Audit log ----
+
+    [Theory]
+    [InlineData("update_event", EventStatus.Published)]
+    [InlineData("publish_event", EventStatus.Draft)]
+    [InlineData("start_event", EventStatus.Published)]
+    [InlineData("complete_event", EventStatus.Ongoing)]
+    [InlineData("cancel_event", EventStatus.Ongoing)]
+    [InlineData("close_round", EventStatus.Ongoing)]
+    public async Task Changing_an_event_and_recording_who_did_it_happen_together(string action, EventStatus status)
+    {
+        var admin = Guid.Empty;
+        var scene = await ArrangeAsync(s =>
+        {
+            s.Event.Status = status;
+            if (action == "start_event") s.Event.StartDate = DateTime.UtcNow.AddHours(-1);
+            if (action == "complete_event") s.Team.Status = TeamStatus.Eliminated;
+            admin = s.Competition.AddUser().Id;
+        }, scored: true);
+        var id = scene.Event.EventId;
+        var stored = await WithAsync(db => db.Events.SingleAsync(e => e.EventId == id));
+        Task<ServiceResult> Act(ApplicationDbContext db, IAuditLogService audit) => action switch
+        {
+            "update_event" => Events(db, audit).UpdateEventAsync(admin, id, UpdateOf(stored, r => r.EventName = "Renamed")),
+            "publish_event" => Events(db, audit).PublishEventAsync(admin, id),
+            "start_event" => Events(db, audit).StartEventAsync(admin, id),
+            "complete_event" => Events(db, audit).CompleteEventAsync(admin, id),
+            "cancel_event" => Events(db, audit).CancelEventAsync(admin, id, "Storm"),
+            _ => Rounds(db, audit).AdvanceRoundAsync(admin, scene.Round.RoundId)
+        };
+        async Task<(EventStatus, string, bool)> StateAsync() => await WithAsync(async db =>
+        {
+            var now = await db.Events.Include(e => e.Rounds).SingleAsync(e => e.EventId == id);
+            return (now.Status, now.EventName, now.Rounds.Any(r => r.IsCompleted));
+        });
+
+        var before = await StateAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => WithAsync(db => Act(db, new BrokenAuditLog())));
+        Assert.Equal(before, await StateAsync());
+
+        Assert.Equal(ServiceOutcome.Ok, (await WithAsync(db => Act(db, new AuditLogService(db)))).Outcome);
+        Assert.NotEqual(before, await StateAsync());
+        var entry = await WithAsync(db => db.AuditLogs.SingleAsync(l => l.ActorUserId == admin));
+        Assert.Equal((action, action == "close_round" ? scene.Round.RoundId : id), (entry.Action, Guid.Parse(entry.EntityId!)));
+        if (action == "cancel_event") Assert.Contains("Storm", entry.Description);
+    }
+
+    [Fact]
+    public async Task A_refused_change_is_not_recorded()
+    {
+        var scene = await ArrangeAsync(s => s.Event.Status = EventStatus.Completed);
+        var audit = new FakeAuditLogService();
+
+        Assert.Equal(ServiceOutcome.BadRequest, (await WithAsync(db =>
+            Events(db, audit).CancelEventAsync(null, scene.Event.EventId, null))).Outcome);
+        Assert.Equal("EventEnded", CodeOf(await WithAsync(db =>
+            Rounds(db, audit).AdvanceRoundAsync(null, scene.Round.RoundId))));
+
+        Assert.Empty(audit.Actions);
     }
 }

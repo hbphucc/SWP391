@@ -14,7 +14,7 @@ namespace SEAL.NET.Services.Interfaces
         Task<ServiceResult> GetMyTeamsAsync(Guid currentUserId);
         Task<ServiceResult> GetMentoringTeamsAsync(Guid currentUserId);
         Task<ServiceResult> GetJudgingTeamsAsync(Guid currentUserId);
-        Task<ServiceResult> InviteMemberAsync(Guid currentUserId, Guid teamId, AddTeamMemberByStudentCodeRequest request);
+        Task<ServiceResult> InviteMemberAsync(Guid currentUserId, CreateInvitationRequest request);
         Task<ServiceResult> LeaveTeamAsync(Guid currentUserId, Guid teamId);
         Task<ServiceResult> UpdateTeamAsync(Guid currentUserId, Guid teamId, UpdateTeamRequest request);
         Task<ServiceResult> TransferLeaderAsync(Guid currentUserId, Guid teamId, TransferLeaderRequest request);
