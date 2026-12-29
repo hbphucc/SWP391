@@ -37,11 +37,12 @@ if (!builder.Environment.IsDevelopment())
 builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
 builder.Logging.AddFilter("Microsoft.EntityFrameworkCore.Database.Command", LogLevel.Warning);
 
-// Only the request metrics below, not every counter the runtime offers.
-Metrics.SuppressDefaultMetrics(new SuppressDefaultMetricOptions
+// The requests, the database and the process, not every counter the runtime offers.
+Metrics.SuppressDefaultMetrics(new SuppressDefaultMetricOptions { SuppressEventCounters = true });
+Metrics.ConfigureMeterAdapter(options =>
 {
-    SuppressMeters = true,
-    SuppressEventCounters = true
+    options.InstrumentFilterPredicate = instrument => instrument.Meter.Name == "Npgsql";
+    options.ResolveHistogramBuckets = _ => Histogram.ExponentialBuckets(0.001, 2, 15); // 1 ms to 16 s
 });
 
 var connectionString =
@@ -62,8 +63,10 @@ if (builder.Environment.IsProduction() &&
         "Configure a secure Jwt:Key via user secrets or environment variables before running in Production.");
 }
 
-builder.Services.AddDbContext<ApplicationDbContext>(options =>
-    options.UseNpgsql(connectionString, npgsqlOptions =>
+// Named, because metrics carry the name, and without one that is the host and the user.
+builder.Services.AddSingleton(_ => new NpgsqlDataSourceBuilder(connectionString) { Name = "seal" }.Build());
+builder.Services.AddDbContext<ApplicationDbContext>((services, options) =>
+    options.UseNpgsql(services.GetRequiredService<NpgsqlDataSource>(), npgsqlOptions =>
     {
         npgsqlOptions.CommandTimeout(20);
 

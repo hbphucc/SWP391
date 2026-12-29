@@ -2,7 +2,12 @@ using System.Net.Http.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using SEAL.NET.Data;
 using SEAL.NET.Models.Entities;
 
 namespace SEAL.NET.Tests.Support;
@@ -23,7 +28,24 @@ public sealed class ApiFactory(string connectionString, Action<IWebHostBuilder>?
         builder.UseSetting("Jwt:ExpireDays", "1");
         builder.UseSetting("Cors:AllowedOrigins:0", Origin);
         builder.UseSetting("AdminBootstrap:Enabled", "false");
+        builder.ConfigureTestServices(AllowManyApplications);
         configure?.Invoke(builder);
+    }
+
+    /// <summary>
+    /// Each application has its own database connections, and Entity Framework stops the
+    /// twenty-first in one process as a likely mistake. Here it is only one per test.
+    /// </summary>
+    private static void AllowManyApplications(IServiceCollection services)
+    {
+        var original = services.Single(s => s.ServiceType == typeof(DbContextOptions<ApplicationDbContext>));
+        services.Replace(ServiceDescriptor.Describe(
+            original.ServiceType,
+            provider => new DbContextOptionsBuilder<ApplicationDbContext>(
+                    (DbContextOptions<ApplicationDbContext>)original.ImplementationFactory!(provider))
+                .ConfigureWarnings(warnings => warnings.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+                .Options,
+            original.Lifetime));
     }
 
     /// <summary>The cookie is Secure, so the client has to speak https.</summary>
