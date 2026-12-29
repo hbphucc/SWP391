@@ -484,4 +484,112 @@ public class TeamMembershipTests(PostgresFixture postgres)
         await using var db = postgres.CreateContext();
         Assert.Equal(InvitationStatus.Pending, (await db.TeamInvitations.FindAsync(sent.Id))!.Status);
     }
+
+    [Theory]
+    [InlineData("added", InvitationStatus.Accepted)]
+    [InlineData("creates", InvitationStatus.Rejected)]
+    public async Task Every_way_into_a_team_closes_the_open_invitations(string way, InvitationStatus forTheInvitingTeam)
+    {
+        var (team, user, inviting, other, elsewhere, category, members) = await ArrangeAsync(c =>
+        {
+            var (team, user) = (c.AddTeam(), c.AddUser());
+            // The person takes part in another event as well, where nothing changes.
+            var otherEvent = new Event
+            {
+                EventName = "Other", Status = EventStatus.Published, RegistrationStartDate = DateTime.UtcNow,
+                RegistrationEndDate = DateTime.UtcNow, StartDate = DateTime.UtcNow, EndDate = DateTime.UtcNow
+            };
+            var otherCategory = new Category { CategoryName = "Web", EventId = otherEvent.EventId };
+            c.Add(otherEvent);
+            c.Add(otherCategory);
+            var otherTeam = c.AddTeam();
+            otherTeam.CategoryId = otherCategory.CategoryId;
+            return (team, user, c.Invite(team, user), c.AskToJoin(c.AddTeam(), user), c.Invite(otherTeam, user),
+                c.Category, new[] { c.AddUser().Id, c.AddUser().Id });
+        });
+
+        Assert.Equal(ServiceOutcome.Ok, await RunAsync(db => way == "added"
+            ? AddMemberAsync(db, team, user)
+            : CreateTeamAsync(db, user, category, "Own", members)));
+
+        await using var db = postgres.CreateContext();
+        async Task<InvitationStatus> StatusAsync(TeamInvitation i) => (await db.TeamInvitations.FindAsync(i.Id))!.Status;
+        Assert.Equal(
+            (forTheInvitingTeam, InvitationStatus.Rejected, InvitationStatus.Pending),
+            (await StatusAsync(inviting), await StatusAsync(other), await StatusAsync(elsewhere)));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Being_added_to_one_team_while_another_accepts_the_request_joins_only_one(bool addingIsFirst)
+    {
+        var (adding, accepting, user, request) = await ArrangeAsync(c =>
+        {
+            var (adding, accepting, user) = (c.AddTeam(), c.AddTeam(), c.AddUser());
+            return (adding, accepting, user, c.AskToJoin(accepting, user));
+        });
+        Task<ServiceResult> Add(ApplicationDbContext db) => AddMemberAsync(db, adding, user);
+        Task<ServiceResult> Accept(ApplicationDbContext db) => AcceptAsync(db, request);
+
+        Assert.Equal(OnlyTheFirst, await OverlapAsync(addingIsFirst ? Add : Accept, addingIsFirst ? Accept : Add));
+
+        await using var db = postgres.CreateContext();
+        Assert.Equal((addingIsFirst ? adding : accepting).TeamId, (await db.TeamMembers.SingleAsync(m => m.UserId == user.Id)).TeamId);
+        Assert.Equal(
+            addingIsFirst ? InvitationStatus.Rejected : InvitationStatus.Accepted,
+            (await db.TeamInvitations.FindAsync(request.Id))!.Status);
+    }
+
+    [Fact]
+    public async Task Someone_removed_cannot_come_back_with_an_old_invitation()
+    {
+        var (team, user, invitation) = await ArrangeAsync(c =>
+        {
+            var (team, user) = (c.AddTeam(), c.AddUser());
+            return (team, user, c.Invite(team, user));
+        });
+
+        Assert.Equal(ServiceOutcome.Ok, await RunAsync(db => AddMemberAsync(db, team, user)));
+        Assert.Equal(ServiceOutcome.Ok, await RunAsync(db =>
+            WithTeamServiceAsync(db, s => s.RemoveMemberAsync(team.LeaderId, team.TeamId, user.Id))));
+
+        Assert.Equal(ServiceOutcome.BadRequest, await RunAsync(db => AcceptAsync(db, invitation)));
+        Assert.Equal(1, await CountMembersAsync(team));
+    }
+
+    private static Task<ServiceResult> RenameAsync(ApplicationDbContext db, Team team, string name) =>
+        WithTeamServiceAsync(db, s => s.UpdateTeamAsync(team.LeaderId, team.TeamId, new UpdateTeamRequest { TeamName = name }));
+
+    [Theory]
+    [InlineData("ĐỘI SAO", false)]
+    [InlineData(" Đội Sao ", false)]
+    [InlineData("ĐỘI SAO", true)]
+    [InlineData(" Đội Sao ", true)]
+    public async Task Two_teams_never_end_up_with_the_same_name(string name, bool secondIsNew)
+    {
+        var (one, two, leader, category, members) = await ArrangeAsync(c =>
+            (c.AddTeam(), c.AddTeam(), c.AddUser(), c.Category, new[] { c.AddUser().Id, c.AddUser().Id }));
+        Task<ServiceResult> Second(ApplicationDbContext db) =>
+            secondIsNew ? CreateTeamAsync(db, leader, category, name, members) : RenameAsync(db, two, name);
+
+        Assert.Equal(OnlyTheFirst, await OverlapAsync(db => RenameAsync(db, one, "Đội Sao"), Second));
+        Assert.Equal(ServiceOutcome.BadRequest, await RunAsync(Second)); // nor later
+        Assert.Equal(ServiceOutcome.Ok, await RunAsync(db => RenameAsync(db, one, " đội sao "))); // its own name
+
+        await using var db = postgres.CreateContext();
+        Assert.Equal("đội sao", (await db.Teams.FindAsync(one.TeamId))!.TeamName);
+    }
+
+    [Fact]
+    public async Task A_new_team_is_stored_without_spaces_around_its_name()
+    {
+        var (leader, category, members) = await ArrangeAsync(c =>
+            (c.AddUser(), c.Category, new[] { c.AddUser().Id, c.AddUser().Id }));
+
+        Assert.Equal(ServiceOutcome.Ok, await RunAsync(db => CreateTeamAsync(db, leader, category, " Orion ", members)));
+
+        await using var db = postgres.CreateContext();
+        Assert.Equal("Orion", (await db.Teams.SingleAsync(t => t.CategoryId == category.CategoryId)).TeamName);
+    }
 }

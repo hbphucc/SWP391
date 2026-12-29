@@ -315,18 +315,7 @@ namespace SEAL.NET.Services.Implementations
                     : "You have already joined another team in this event.");
 
             _context.TeamMembers.Add(new TeamMember { TeamId = team.TeamId, UserId = joiningId, Role = "Member" });
-            Close(invitation, InvitationStatus.Accepted);
-
-            // Whatever else this person was asked, or asked for, in the same event is settled.
-            var others = await _context.TeamInvitations
-                .Where(ti => ti.JoiningUserId == joiningId &&
-                             ti.Status == InvitationStatus.Pending &&
-                             ti.Id != invitation.Id &&
-                             ti.Team.Category.EventId == eventId)
-                .ToListAsync();
-            foreach (var other in others)
-                Close(other, InvitationStatus.Rejected);
-
+            await JoiningATeam.SettleInvitationsAsync(_context, joiningId, team.TeamId, eventId);
             await _context.SaveChangesAsync();
             return ServiceResult.OkMessage(
                 invitation.IsJoinRequest ? "Join request accepted successfully." : "You have joined the team successfully.");

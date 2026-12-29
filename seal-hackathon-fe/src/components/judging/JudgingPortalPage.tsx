@@ -263,10 +263,10 @@ export default function JudgingPortalPage() {
     try {
       await apiRequest(`/judge/kick-requests/${kickRequestId}/${action}`, { method: "POST" });
       message.success(`Kick request ${action}d successfully.`);
-      await loadKickRequests();
     } catch (err) {
       message.error(err instanceof Error ? err.message : "Could not resolve kick request.");
     } finally {
+      await loadKickRequests(); // after a refusal too: the request may have been cancelled
       setResolvingId(null);
     }
   };

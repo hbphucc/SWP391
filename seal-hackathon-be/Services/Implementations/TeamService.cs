@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using SEAL.NET.Data;
@@ -158,33 +159,23 @@ namespace SEAL.NET.Services.Implementations
         {
             Team? team = null;
             List<Guid> invitedMemberIds = [];
-            ServiceResult result;
 
-            try
-            {
-                result = await LockedTransaction.RunAsync(
-                    _context, _logger, EventLock.ToCreateTeam(request.CategoryId, leaderId), async () =>
+            var result = await LockedTransaction.RunAsync(
+                _context, _logger, EventLock.ToCreateTeam(request.CategoryId, leaderId), async () =>
+                {
+                    (var refusal, team, invitedMemberIds) = await TryCreateTeamAsync(leaderId, request);
+                    if (refusal != null)
+                        return refusal;
+
+                    await _context.SaveChangesAsync();
+                    return ServiceResult.Ok(new
                     {
-                        (var refusal, team, invitedMemberIds) = await TryCreateTeamAsync(leaderId, request);
-                        if (refusal != null)
-                            return refusal;
-
-                        await _context.SaveChangesAsync();
-                        return ServiceResult.Ok(new
-                        {
-                            message = "Team registered successfully and invitations have been sent.",
-                            teamId = team!.TeamId,
-                            teamName = team.TeamName,
-                            status = team.Status.ToString()
-                        });
+                        message = "Team registered successfully and invitations have been sent.",
+                        teamId = team!.TeamId,
+                        teamName = team.TeamName,
+                        status = team.Status.ToString()
                     });
-            }
-            catch (DbUpdateException ex) when (PostgresErrors.IsUniqueViolation(ex))
-            {
-                // Another team was renamed to this after the check above it.
-                _context.ChangeTracker.Clear();
-                return ServiceResult.BadRequest("Team name already exists in this category.");
-            }
+                });
 
             if (result.Outcome != ServiceOutcome.Ok)
                 return result;
@@ -299,11 +290,8 @@ namespace SEAL.NET.Services.Implementations
                     "One or more members already joined a team in this event.",
                     new { users = alreadyJoined }), null, []);
 
-            var duplicateTeamName = await _context.Teams.AnyAsync(t =>
-                t.CategoryId == request.CategoryId &&
-                t.TeamName.ToLower() == request.TeamName.ToLower());
-
-            if (duplicateTeamName)
+            var teamName = request.TeamName.Trim();
+            if (await IsNameTakenAsync(request.CategoryId, teamName))
                 return (ServiceResult.BadRequest("Team name already exists in this category."), null, []);
 
             // Optional inline mentor: resolved and validated BEFORE anything is added
@@ -342,7 +330,7 @@ namespace SEAL.NET.Services.Implementations
 
             var team = new Team
             {
-                TeamName = request.TeamName,
+                TeamName = teamName,
                 LeaderId = leaderId,
                 CategoryId = request.CategoryId,
                 CurrentRoundId = firstRound?.RoundId,
@@ -358,6 +346,8 @@ namespace SEAL.NET.Services.Implementations
                 UserId = leaderId,
                 Role = "Leader"
             });
+
+            await JoiningATeam.SettleInvitationsAsync(_context, leaderId, team.TeamId, eventId);
 
             // For all other members, stage a pending team invitation. Notifications are
             // sent after the save below, never between Add() calls — notifying here
@@ -702,9 +692,12 @@ namespace SEAL.NET.Services.Implementations
                 }
 
                 _context.TeamMembers.Remove(membership);
+                await CancelKickRequestsAsync(kr => kr.TeamId == teamId && kr.UserId == currentUserId);
                 if (EventRules.Competing.Contains(team.Status) && tellOthers.Count < EventRules.MinTeamSize)
                 {
                     team.Status = TeamStatus.Pending;
+                    // The leader can change now, and removes members without a judge.
+                    await CancelKickRequestsAsync(kr => kr.TeamId == teamId);
                     (title, message) = (
                         "Team needs approval again",
                         $"A member left team {team.TeamName}. It now has fewer than {EventRules.MinTeamSize} members, so it has to be approved again.");
@@ -727,6 +720,7 @@ namespace SEAL.NET.Services.Implementations
         {
             _context.TeamMembers.RemoveRange(team.Members);
             team.Status = TeamStatus.Withdrawn;
+            await CancelKickRequestsAsync(kr => kr.TeamId == team.TeamId);
 
             var pendingInvitations = await _context.TeamInvitations
                 .Where(ti => ti.TeamId == team.TeamId && ti.Status == InvitationStatus.Pending)
@@ -740,18 +734,31 @@ namespace SEAL.NET.Services.Implementations
             await _context.SaveChangesAsync();
         }
 
+        /// <summary>Closes the open requests to remove a member that no longer make sense. The caller saves.</summary>
+        private async Task CancelKickRequestsAsync(Expression<Func<KickRequest, bool>> which)
+        {
+            var open = await _context.KickRequests.Where(which).Where(kr => kr.Status == "Pending").ToListAsync();
+            foreach (var kickRequest in open)
+                kickRequest.Status = "Cancelled";
+        }
+
+        /// <summary>Takes a trimmed name, and only counts while the track is held, see <see cref="EventLock.Track"/>.</summary>
+        private Task<bool> IsNameTakenAsync(Guid categoryId, string name, Guid? exceptTeamId = null) =>
+            _context.Teams.AnyAsync(t =>
+                t.TeamId != exceptTeamId &&
+                t.CategoryId == categoryId &&
+                t.TeamName.Trim().ToLower() == name.ToLower());
+
         public Task<ServiceResult> UpdateTeamAsync(Guid currentUserId, Guid teamId, UpdateTeamRequest request) =>
             ChangePendingTeamAsync(currentUserId, teamId, async team =>
             {
-                var duplicateTeamName = await _context.Teams.AnyAsync(t =>
-                    t.TeamId != team.TeamId &&
-                    t.CategoryId == team.CategoryId &&
-                    t.TeamName.ToLower() == request.TeamName.ToLower());
+                await _context.Database.ExecuteSqlAsync(EventLock.Track(team.CategoryId));
 
-                if (duplicateTeamName)
+                var teamName = request.TeamName.Trim();
+                if (await IsNameTakenAsync(team.CategoryId, teamName, team.TeamId))
                     return ServiceResult.BadRequest("Team name already exists in this category.");
 
-                team.TeamName = request.TeamName.Trim();
+                team.TeamName = teamName;
                 await _context.SaveChangesAsync();
 
                 return ServiceResult.OkMessage("Team updated successfully.");
@@ -818,6 +825,7 @@ namespace SEAL.NET.Services.Implementations
                     return refusal;
 
                 _context.TeamMembers.Add(new TeamMember { TeamId = team.TeamId, UserId = user.Id, Role = "Member" });
+                await JoiningATeam.SettleInvitationsAsync(_context, user.Id, team.TeamId, team.Category.EventId);
                 await _context.SaveChangesAsync();
 
                 teamName = team.TeamName;
@@ -1132,17 +1140,19 @@ namespace SEAL.NET.Services.Implementations
                 return ServiceResult.Conflict(
                     "TeamNotApproved", "This team is no longer approved, so nobody can be removed from it this way.");
 
+            // The team may have been through another approval since, with other members or leader.
             var membership = team.Members.FirstOrDefault(m => m.UserId == kickRequest.UserId);
-            if (membership != null)
-            {
-                // The team may have become smaller since the leader asked.
-                var tooSmall = RefuseIfTooSmallWithoutOne(team);
-                if (tooSmall != null)
-                    return tooSmall;
+            if (membership == null)
+                return ServiceResult.Conflict("MemberHasLeft", "This person is no longer in the team. Reject the request to close it.");
+            if (team.LeaderId == kickRequest.UserId)
+                return ServiceResult.Conflict(
+                    "MemberLeadsTeam", "This person now leads the team, so they cannot be removed. Reject the request to close it.");
 
-                _context.TeamMembers.Remove(membership);
-            }
+            var tooSmall = RefuseIfTooSmallWithoutOne(team);
+            if (tooSmall != null)
+                return tooSmall;
 
+            _context.TeamMembers.Remove(membership);
             kickRequest.Status = "Approved";
             await _context.SaveChangesAsync();
 

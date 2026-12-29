@@ -343,6 +343,89 @@ public class TeamRosterTests(PostgresFixture postgres)
         Assert.Equal((teamStatus, 4), await StoredAsync(scene.Team));
     }
 
+    [Theory]
+    [InlineData(true, "MemberLeadsTeam")]
+    [InlineData(false, "MemberHasLeft")]
+    public async Task A_removal_request_from_an_earlier_approval_removes_nobody(bool leadsNow, string code)
+    {
+        var (scene, judgeId, requests) = await ArrangeKicksAsync(members: 5, kicks: 1);
+        await using (var db = postgres.CreateContext())
+        {
+            if (leadsNow)
+                await db.Teams.Where(t => t.TeamId == scene.Team.TeamId)
+                    .ExecuteUpdateAsync(t => t.SetProperty(x => x.LeaderId, scene.MemberId));
+            else
+                await db.TeamMembers.Where(m => m.UserId == scene.MemberId).ExecuteDeleteAsync();
+        }
+
+        Assert.Equal(code, CodeOf(await TeamAsync(s => s.ApproveKickRequestAsync(judgeId, requests[0]))));
+        Assert.Equal((TeamStatus.Approved, leadsNow ? 5 : 4), await StoredAsync(scene.Team));
+        Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(s => s.RejectKickRequestAsync(judgeId, requests[0]))).Outcome);
+    }
+
+    [Theory]
+    [InlineData(5, true, "Cancelled Pending")] // the one who left
+    [InlineData(5, false, "Pending Pending")]
+    [InlineData(3, false, "Cancelled Cancelled")] // back to waiting for approval
+    public async Task Leaving_closes_the_removal_requests_that_no_longer_apply(int members, bool askedToRemove, string expected)
+    {
+        var (scene, _, requests) = await ArrangeKicksAsync(members, kicks: 2);
+        await using var db = postgres.CreateContext();
+        await db.Events.Where(e => e.EventId == scene.Competition.Event.EventId)
+            .ExecuteUpdateAsync(e => e.SetProperty(x => x.Status, EventStatus.Published));
+        var leaving = askedToRemove ? scene.MemberId : scene.Team.Members.Last().UserId;
+
+        Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(s => s.LeaveTeamAsync(leaving, scene.Team.TeamId))).Outcome);
+
+        var stored = await db.KickRequests.Where(k => k.TeamId == scene.Team.TeamId).ToDictionaryAsync(k => k.KickRequestId, k => k.Status);
+        Assert.Equal(expected, string.Join(' ', requests.Select(id => stored[id])));
+    }
+
+    /// <summary>Every step goes through the services, unlike the tests above.</summary>
+    [Fact]
+    public async Task A_member_who_became_the_leader_is_not_removed_by_an_older_request()
+    {
+        ApplicationUser[] joining = [];
+        var judgeId = Guid.Empty;
+        var scene = await ArrangeAsync(members: 4, change: s =>
+        {
+            joining = [s.Competition.AddUser(), s.Competition.AddUser()];
+            judgeId = s.Competition.AddJudge(s.Team.CurrentRoundId!.Value).Id;
+        });
+        var (teamId, target) = (scene.Team.TeamId, scene.MemberId);
+        async Task DoAsync(Func<TeamService, Task<ServiceResult>> act) =>
+            Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(act)).Outcome);
+
+        await DoAsync(s => s.CreateKickRequestAsync(scene.LeaderId, teamId, target, new CreateKickRequestRequest { Reason = "x" }));
+        foreach (var leaving in scene.Team.Members.Where(m => m.UserId != scene.LeaderId && m.UserId != target))
+            await DoAsync(s => s.LeaveTeamAsync(leaving.UserId, teamId));
+        await DoAsync(s => s.TransferLeaderAsync(scene.LeaderId, teamId,
+            new TransferLeaderRequest { NewLeaderStudentCodeOrEmail = $"{target:N}@test.local" }));
+        foreach (var user in joining)
+            await DoAsync(s => s.AddMemberAsync(target, teamId, new AddTeamMemberRequest { UserId = user.Id }));
+        await using var db = postgres.CreateContext();
+        Assert.Equal(ServiceOutcome.Ok, (await Admin(db).ApproveTeamAsync(null, teamId)).Outcome);
+
+        var requestId = (await db.KickRequests.SingleAsync(k => k.TeamId == teamId)).KickRequestId;
+        Assert.Equal(ServiceOutcome.BadRequest, (await TeamAsync(s => s.ApproveKickRequestAsync(judgeId, requestId))).Outcome);
+
+        Assert.Equal((TeamStatus.Approved, 4), await StoredAsync(scene.Team));
+        Assert.True(await db.TeamMembers.AnyAsync(m => m.TeamId == teamId && m.UserId == target));
+    }
+
+    [Fact]
+    public async Task Disbanding_closes_the_removal_requests()
+    {
+        var (scene, _, requests) = await ArrangeKicksAsync(members: 4, kicks: 1);
+        await using var db = postgres.CreateContext();
+        await db.Teams.Where(t => t.TeamId == scene.Team.TeamId)
+            .ExecuteUpdateAsync(t => t.SetProperty(x => x.Status, TeamStatus.Rejected));
+
+        Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(s => s.LeaveTeamAsync(scene.LeaderId, scene.Team.TeamId))).Outcome);
+
+        Assert.Equal("Cancelled", (await db.KickRequests.FindAsync(requests[0]))!.Status);
+    }
+
     [Fact]
     public async Task Only_a_judge_of_the_team_answers_a_removal_request()
     {

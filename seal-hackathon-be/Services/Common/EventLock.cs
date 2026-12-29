@@ -7,8 +7,8 @@ namespace SEAL.NET.Services.Common
     /// or its rounds takes it alone: it waits for work in progress, and whatever arrives
     /// later sees the new state.
     /// <para>
-    /// The event always comes first, then the team or submission, then a person, in
-    /// separate statements. Another order could leave two requests waiting for each other.
+    /// The event always comes first, then the team or submission, then the track, then a
+    /// person, in separate statements. Another order could leave two requests waiting for each other.
     /// </para>
     /// </summary>
     public static class EventLock
@@ -55,6 +55,13 @@ namespace SEAL.NET.Services.Common
             SELECT 1 FROM "Teams" t JOIN "TeamInvitations" i ON i."TeamId" = t."TeamId"
             WHERE i."Id" = {invitationId} FOR NO KEY UPDATE OF t;
             """;
+
+        /// <summary>
+        /// Taken after the team, before giving it another name. A new team holds the track
+        /// too, so two names that differ only in case are never both free.
+        /// </summary>
+        public static FormattableString Track(Guid categoryId) =>
+            $"""SELECT 1 FROM "Categories" WHERE "CategoryId" = {categoryId} FOR NO KEY UPDATE""";
 
         /// <summary>
         /// Taken last, before checking that someone is in no other team of the event. The two

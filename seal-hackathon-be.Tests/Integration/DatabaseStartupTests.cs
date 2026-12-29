@@ -244,11 +244,19 @@ public class DatabaseStartupTests(PostgresFixture postgres)
     public async Task Existing_join_requests_are_told_apart_from_invitations()
     {
         TeamInvitation invitation = null!;
-        ApplicationUser formerLeader = null!, invited = null!, applicant = null!;
+        ApplicationUser formerLeader = null!, invited = null!, applicant = null!, sameText = null!, stranger = null!, added = null!;
         var database = await CreateOldDatabaseAsync(BeforeJoiningUsers, c =>
         {
-            (formerLeader, invited, applicant) = (c.AddUser(), c.AddUser(), c.AddUser());
-            invitation = c.Invite(c.AddTeam(), invited);
+            (invited, applicant, sameText, stranger) = (c.AddUser(), c.AddUser(), c.AddUser(), c.AddUser());
+            (formerLeader, added) = (c.AddUser(), c.AddUser());
+            var team = c.AddTeam();
+            void Join(ApplicationUser user, int year) => c.Add(new TeamMember
+            {
+                TeamId = team.TeamId, UserId = user.Id, Role = "Member", JoinedAt = new DateTime(year, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+            });
+            Join(formerLeader, 2025); // before the rows below were sent
+            Join(added, 2027);
+            invitation = c.Invite(team, invited);
         });
         // The invited person had asked to join as well, and before the invitation was sent.
         Task Ask(int id, Guid from, Guid to) => CopyAsync(database, "TeamInvitations", $"""
@@ -257,6 +265,12 @@ public class DatabaseStartupTests(PostgresFixture postgres)
             """);
         await Ask(1, invited.Id, invitation.InviterUserId);
         await Ask(2, applicant.Id, formerLeader.Id);
+        await Ask(3, formerLeader.Id, sameText.Id); // an invitation with the text of a request
+        await Ask(4, stranger.Id, applicant.Id);
+        await ExecuteAsync(database, $"""UPDATE "TeamInvitations" SET "Status" = 2 WHERE "Id" = '{Id(4)}'""");
+        await Ask(5, stranger.Id, applicant.Id); // nobody in the team, so nothing tells what it was
+        await Ask(6, formerLeader.Id, added.Id); // invited, then added directly
+        await Ask(7, added.Id, stranger.Id); // asked a leader who has left since, then was added directly
 
         await StartAsync(database);
 
@@ -266,7 +280,12 @@ public class DatabaseStartupTests(PostgresFixture postgres)
             {
                 (invitation.Id, invited.Id, false, InvitationStatus.Pending),
                 (Guid.Parse(Id(1)), invited.Id, true, InvitationStatus.Cancelled),
-                (Guid.Parse(Id(2)), applicant.Id, true, InvitationStatus.Pending)
+                (Guid.Parse(Id(2)), applicant.Id, true, InvitationStatus.Pending),
+                (Guid.Parse(Id(3)), sameText.Id, false, InvitationStatus.Pending),
+                (Guid.Parse(Id(4)), stranger.Id, true, InvitationStatus.Rejected),
+                (Guid.Parse(Id(5)), stranger.Id, true, InvitationStatus.Cancelled),
+                (Guid.Parse(Id(6)), added.Id, false, InvitationStatus.Cancelled),
+                (Guid.Parse(Id(7)), added.Id, true, InvitationStatus.Cancelled)
             }.Order(),
             (await db.TeamInvitations.ToListAsync()).Select(i => (i.Id, i.JoiningUserId, i.IsJoinRequest, i.Status)).Order());
     }
