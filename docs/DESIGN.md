@@ -46,24 +46,28 @@ A closed round is never closed again. A team whose round has closed can no longe
 
 ## Simultaneous requests
 
-Rules such as "at most five members" and "one team per event" need a read followed by a write. Two requests arriving together can both pass the check. These operations run in a serializable transaction, so PostgreSQL rejects one of them. It is retried, and then sees the other's result. If retries run out, the client gets a 409 with the code `ConcurrentUpdate`.
+Rules such as "at most five members" and "one team per event" need a read followed by a write. Two requests arriving together can both pass the check. So each request first locks the rows its decision depends on, and the second one waits and then sees the first one's result. If PostgreSQL still has to stop one, the client gets a 409 with the code `ConcurrentUpdate`.
 
-Judging locks rows instead. Under serializable transactions, judges scoring different teams clashed too, because PostgreSQL tracks what was read in whole pages of a small table. Everything a result depends on goes through the event's row. Work inside the event shares it: a score being saved also holds its submission, and a project being submitted or a change to a team also holds that team. Changing the event or its rounds, closing a round included, holds the event alone. The event is always locked first, so two requests never wait for each other. So:
+Serializable transactions would need no locks to be chosen, and were used before. But judges scoring different teams clashed too, because PostgreSQL tracks what was read in whole pages of a small table.
+
+Everything goes through the event's row. Work inside the event shares it: a score being saved also holds its submission, and a project being submitted or a change to a team also holds that team. Creating a team holds its track, and joining one holds the person's row, because the two teams someone could join at once are different rows. Changing the event or its rounds, closing a round included, holds the event alone. The order is always the event, then the team or submission, then the person, so two requests never wait for each other. So:
 
 - One judge's draft and final score are saved one after the other, and a late draft is refused.
 - Judges scoring different teams do not wait for each other.
 - Closing a round, or cancelling the event, waits for scores and submissions being saved, and those that arrive later are refused.
 - Two admins ending an event together, one by closing the final and one by cancelling, leave one result.
-- A judge finalizing and a team changing its links take turns, so a final score never belongs to a project the judge did not see.
+- A judge finalizing and a team changing its links take turns. The judge also sends the revision they opened, so a change made while they were still reading is noticed too.
+- Someone accepting two invitations at once joins one team, and two people taking the last place leave the team at five.
+- Creating or joining a team while the event is cancelled either finishes first or is refused.
 - A member leaving while an admin approves never leaves an approved team with too few members.
 - Sending a first submission twice at once keeps one.
 - Approving a team or adding criteria from templates cannot happen halfway through a closing.
 
-Audit entries for scores and submissions are saved in the same transaction as the data. Notifications about scores, submissions and round results are sent only after the commit, so a retry never sends them twice. If sending fails, it is logged and the request still succeeds, because the data is already saved.
+Audit entries for scores, submissions, closing a round and changing an event or its state are saved in the same transaction as the data. Notifications about teams, scores, submissions and round results are sent only after the commit, so a retry never sends them twice. If sending fails, it is logged and the request still succeeds, because the data is already saved.
 
 Unique indexes back this up: one submission per team and round, one round per place in the order, and one score per judge, submission and criterion.
 
-The tests make the race happen every time instead of by luck. For judging, the first request is stopped as it saves, and continues once PostgreSQL reports that the second is waiting for it.
+The tests make the race happen every time instead of by luck. The first request is stopped as it saves, and continues once PostgreSQL reports that the second is waiting for it.
 
 ## Security
 

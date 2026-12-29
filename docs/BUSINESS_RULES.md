@@ -48,6 +48,7 @@ Refusals carry `EventNotStarted`, `EventEnded` or `EventCancelled`.
 - A team has one submission per round. The leader can change it until the deadline.
 - Judges can save drafts at any time while the event runs, and finalize once the deadline has passed (`SubmissionsOpen` before that). A round without a deadline can be finalized at any time.
 - After a judge has finalized, the submission no longer changes, even if the deadline is moved later (`SubmissionScored`). The score belongs to the project the judge saw.
+- Every change to a submission gives it a new revision. A judge saves scores for the revision they opened, and is refused with `SubmissionChanged` if the team has changed it since. Draft scores for an earlier revision have to be given again; their comments stay.
 
 ## Team
 
@@ -61,9 +62,13 @@ A team needs 3 to 5 members to be approved.
 | Leave | Yes | Members ³ | No, `RosterLocked` | Yes | No |
 | Disband | Leader | No | No | Leader | No |
 | Remove a member with a judge's approval | – | Down to 3 | Down to 3 | – | – |
+| Accept an invitation or a join request | Yes ⁴ | No | No | No | No |
 | Approve | Admin | – | – | No | No |
 | Reject | Admin | Admin | Admin | – | No |
+| Eliminate | No | Admin | Admin | No | No |
 
 ³ If fewer than 3 members remain, the team goes back to pending and has to be approved again.
+
+⁴ Until the event is over. Teams can be created, and people added, invited or asked to join, only while registration is open. An invitation sent in time can still be accepted after that.
 
 Going below 3 members through a removal is refused with `TeamTooSmall`. Once the event is over, no team changes.
