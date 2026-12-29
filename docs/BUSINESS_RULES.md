@@ -1,0 +1,69 @@
+# Business rules
+
+What each state allows. The backend enforces all of this and answers with a code; the frontend only leaves out buttons that would be refused. [DESIGN.md](DESIGN.md) covers scoring and how simultaneous requests are kept apart.
+
+## Event
+
+```mermaid
+stateDiagram-v2
+    Draft --> Published: publish
+    Published --> Ongoing: start
+    Ongoing --> Completed: close the final round
+    Draft --> Cancelled: cancel
+    Published --> Cancelled: cancel
+    Ongoing --> Cancelled: cancel
+```
+
+Closing the final round is what ends an event, because it ranks the teams and awards the prizes. **Complete** is only for a running event with no team left to rank, for example when all were eliminated earlier. While a team is still competing it is refused with `ResultsNotReady`. Cancelling keeps the data and gives no results.
+
+| | Draft | Published | Ongoing | Completed or cancelled |
+|---|---|---|---|---|
+| Change dates or tracks | Yes | Yes | Within limits ¹ | No |
+| Change name, description and pictures | Yes | Yes | Yes | Yes |
+| Register a team, while registration is open | No | Yes | Yes | No |
+| Submit, score, close a round | No | No | Yes | No |
+| Change rounds | Yes | Yes | See below | No |
+| Change a team | – | Yes | See below | No |
+
+¹ The start stays once there are submissions, and the registration deadline once the event has started.
+
+Refusals carry `EventNotStarted`, `EventEnded` or `EventCancelled`.
+
+## Round
+
+| The round | Change its rules | Move its deadline | Delete it |
+|---|---|---|---|
+| Has no submissions | Yes | Yes | Yes ² |
+| Has a submission | No | Yes | No, `RoundHasSubmissions` |
+| Is closed | No, `RoundClosed` | No | No |
+
+² A running event keeps at least one open scored round (`LastScoredRound`), or it could never end. Teams in a deleted round move to the first open one.
+
+- The rules are the name, order, prompt, pass threshold, number of teams advancing, and whether it is practice.
+- Every round in an event has its own order. A new or moved round comes after the closed ones.
+- Scored rounds close in order. One cannot close while a competing team is still in an earlier round (`EarlierRoundOpen`).
+
+## Submission and score
+
+- A team has one submission per round. The leader can change it until the deadline.
+- Judges can save drafts at any time while the event runs, and finalize once the deadline has passed (`SubmissionsOpen` before that). A round without a deadline can be finalized at any time.
+- After a judge has finalized, the submission no longer changes, even if the deadline is moved later (`SubmissionScored`). The score belongs to the project the judge saw.
+
+## Team
+
+A person can be in one team per event, and in teams of several events. Every request about a team names it, so nothing depends on which one the server finds first.
+
+A team needs 3 to 5 members to be approved.
+
+| | Pending | Approved, before the start | Approved, running event | Rejected | Eliminated or champion |
+|---|---|---|---|---|---|
+| Invite, rename, change leader, remove a member | Leader | No | No | No | No |
+| Leave | Yes | Members ³ | No, `RosterLocked` | Yes | No |
+| Disband | Leader | No | No | Leader | No |
+| Remove a member with a judge's approval | – | Down to 3 | Down to 3 | – | – |
+| Approve | Admin | – | – | No | No |
+| Reject | Admin | Admin | Admin | – | No |
+
+³ If fewer than 3 members remain, the team goes back to pending and has to be approved again.
+
+Going below 3 members through a removal is refused with `TeamTooSmall`. Once the event is over, no team changes.

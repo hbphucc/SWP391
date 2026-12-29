@@ -84,7 +84,7 @@ flowchart LR
     API --> GOOGLE["Google sign-in"]
 ```
 
-[docs/DESIGN.md](docs/DESIGN.md) explains the scoring rules, how simultaneous requests are handled, the security choices, and the known limits.
+[docs/DESIGN.md](docs/DESIGN.md) explains the scoring rules, how simultaneous requests are handled, the security choices, and the known limits. [docs/BUSINESS_RULES.md](docs/BUSINESS_RULES.md) lists what each state of an event, round and team allows.
 
 ## Engineering challenges
 

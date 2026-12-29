@@ -1,6 +1,6 @@
 # Design notes
 
-What the system has to get right, and the choices behind it.
+What the system has to get right, and the choices behind it. [BUSINESS_RULES.md](BUSINESS_RULES.md) lists what each state of an event, round, submission and team allows.
 
 ## Shape
 
@@ -48,17 +48,20 @@ A closed round is never closed again. A team whose round has closed can no longe
 
 Rules such as "at most five members" and "one team per event" need a read followed by a write. Two requests arriving together can both pass the check. These operations run in a serializable transaction, so PostgreSQL rejects one of them. It is retried, and then sees the other's result. If retries run out, the client gets a 409 with the code `ConcurrentUpdate`.
 
-Judging locks rows instead. Under serializable transactions, judges scoring different teams clashed too, because PostgreSQL tracks what was read in whole pages of a small table. A score being saved holds its submission and shares the round. A project being submitted holds its team and shares the round. Closing a round holds the round. So:
+Judging locks rows instead. Under serializable transactions, judges scoring different teams clashed too, because PostgreSQL tracks what was read in whole pages of a small table. Everything a result depends on goes through the event's row. Work inside the event shares it: a score being saved also holds its submission, and a project being submitted or a change to a team also holds that team. Changing the event or its rounds, closing a round included, holds the event alone. The event is always locked first, so two requests never wait for each other. So:
 
 - One judge's draft and final score are saved one after the other, and a late draft is refused.
 - Judges scoring different teams do not wait for each other.
-- Closing a round waits for scores and submissions being saved, and those that arrive later are refused.
+- Closing a round, or cancelling the event, waits for scores and submissions being saved, and those that arrive later are refused.
+- Two admins ending an event together, one by closing the final and one by cancelling, leave one result.
+- A judge finalizing and a team changing its links take turns, so a final score never belongs to a project the judge did not see.
+- A member leaving while an admin approves never leaves an approved team with too few members.
 - Sending a first submission twice at once keeps one.
-- Approving a team shares its round, and adding criteria from templates holds it, so neither can happen halfway through a closing.
+- Approving a team or adding criteria from templates cannot happen halfway through a closing.
 
 Audit entries for scores and submissions are saved in the same transaction as the data. Notifications about scores, submissions and round results are sent only after the commit, so a retry never sends them twice. If sending fails, it is logged and the request still succeeds, because the data is already saved.
 
-Unique indexes back this up, for example one score per judge, submission and criterion.
+Unique indexes back this up: one submission per team and round, one round per place in the order, and one score per judge, submission and criterion.
 
 The tests make the race happen every time instead of by luck. For judging, the first request is stopped as it saves, and continues once PostgreSQL reports that the second is waiting for it.
 
@@ -90,7 +93,8 @@ Lists that keep growing (users, audit log, notifications) are paged and filtered
 ## Known limits
 
 - A round can close when one judge has finalized, even if others have not. Waiting for all of them would let one absent judge block the event.
-- A team can still edit its links until the deadline, even after a judge has finalized. Judges are expected to score after the deadline.
+- A submission is a set of links. A team can still change what is behind them, such as pushing to its repository, after a judge has scored.
+- Deleting an event removes everything in it, also after it has ended.
 - Notifications are sent after the results are saved. If sending fails or the server stops in between, the results stand but some people are not told.
 - Chat and team pages ask the server for updates every few seconds. There are no WebSockets.
 - Uploaded files are stored in the database. That is simple to back up, but would not suit large files.
