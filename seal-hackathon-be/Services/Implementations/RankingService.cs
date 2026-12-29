@@ -36,6 +36,9 @@ namespace SEAL.NET.Services.Implementations
             public decimal AverageAcross(IReadOnlyCollection<Round> rounds) =>
                 ScoreRules.AverageAcrossRounds(rounds, round => ScoreIn(round.RoundId));
 
+            public List<Round> SubmittedTo(IEnumerable<Round> rounds) =>
+                rounds.Where(round => Projects.Exists(p => p.RoundId == round.RoundId)).ToList();
+
             /// <summary>
             /// Null for a team that never submitted, which the order puts last. Practice rounds do
             /// not count here, as they do not count in the score.
@@ -147,7 +150,7 @@ namespace SEAL.NET.Services.Implementations
             OverallRankingAsync(eventId, t => t.Category.EventId == eventId);
 
         public Task<object> GetCategoryEventOverallRankingAsync(Guid categoryId, Guid eventId) =>
-            OverallRankingAsync(eventId, t => t.CategoryId == categoryId);
+            OverallRankingAsync(eventId, t => t.CategoryId == categoryId && t.Category.EventId == eventId);
 
         private async Task<object> OverallRankingAsync(Guid eventId, Expression<Func<Team, bool>> scope)
         {
@@ -175,7 +178,7 @@ namespace SEAL.NET.Services.Implementations
                     finalPrize = x.Team.FinalPrize,
                     eliminationReason = x.Team.EliminationReason,
                     eliminatedAt = x.Team.EliminatedAt,
-                    submittedRounds = x.Team.Projects.Count,
+                    submittedRounds = x.Team.SubmittedTo(scoredRounds).Count,
                     totalRounds = scoredRounds.Count,
                     totalScore = x.Score,
                     submittedAt = x.SubmittedAt
@@ -184,11 +187,10 @@ namespace SEAL.NET.Services.Implementations
 
         public async Task<object> GetEventReportAsync(Guid eventId)
         {
-            var rounds = await _context.Rounds.AsNoTracking()
-                .Where(r => r.EventId == eventId)
+            var scoredRounds = await _context.Rounds.AsNoTracking()
+                .Where(r => r.EventId == eventId && !r.IsCalibration)
                 .OrderBy(r => r.RoundOrder)
                 .ToListAsync();
-            var scoredRounds = rounds.Where(r => !r.IsCalibration).ToList();
             var teams = await LoadTeamsAsync(_context.Teams.Where(t => t.Category.EventId == eventId));
 
             return teams
@@ -209,9 +211,8 @@ namespace SEAL.NET.Services.Implementations
                     finalPrize = x.Team.FinalPrize,
                     eliminationReason = x.Team.EliminationReason,
                     eliminatedAt = x.Team.EliminatedAt,
-                    submittedRounds = x.Team.Projects.Count,
-                    submittedRoundNames = string.Join("; ", rounds
-                        .Where(round => x.Team.Projects.Exists(p => p.RoundId == round.RoundId))
+                    submittedRounds = x.Team.SubmittedTo(scoredRounds).Count,
+                    submittedRoundNames = string.Join("; ", x.Team.SubmittedTo(scoredRounds)
                         .Select(round => round.RoundName)
                         .Where(name => !string.IsNullOrWhiteSpace(name))
                         .Distinct()),

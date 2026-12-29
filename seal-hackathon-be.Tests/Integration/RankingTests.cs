@@ -233,6 +233,45 @@ public class RankingTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Practice_rounds_do_not_count_as_submitted_rounds()
+    {
+        await using var db = postgres.CreateContext();
+        var competition = new Competition(db);
+        var (practice, played) = (competition.AddRound(isCalibration: true), competition.AddRound());
+        competition.AddRound(); // not submitted to
+        (practice.RoundName, played.RoundName) = ("Practice", "Qualifier");
+        var team = competition.AddTeam();
+        competition.AddSubmission(team, practice);
+        competition.AddSubmission(team, played);
+        await competition.SaveAsync();
+        var rankings = new RankingService(db);
+        var eventId = competition.Event.EventId;
+
+        var overall = JsonSerializer.SerializeToElement(await rankings.GetEventOverallRankingAsync(eventId))[0];
+        var report = JsonSerializer.SerializeToElement(await rankings.GetEventReportAsync(eventId))[0];
+
+        foreach (var row in new[] { overall, report })
+            Assert.Equal((1, 2), (row.GetProperty("submittedRounds").GetInt32(), row.GetProperty("totalRounds").GetInt32()));
+        Assert.Equal("Qualifier", report.GetProperty("submittedRoundNames").GetString());
+    }
+
+    [Fact]
+    public async Task A_category_of_another_event_has_no_overall_ranking()
+    {
+        await using var db = postgres.CreateContext();
+        var (asked, other) = (new Competition(db), new Competition(db));
+        asked.AddRound();
+        asked.AddTeam();
+        var team = other.AddTeam();
+        await db.SaveChangesAsync();
+        var rankings = new RankingService(db);
+
+        Assert.Empty(Rows(await rankings.GetCategoryEventOverallRankingAsync(other.Category.CategoryId, asked.Event.EventId)));
+        Assert.Equal(team.TeamId, Assert.Single(
+            Rows(await rankings.GetCategoryEventOverallRankingAsync(other.Category.CategoryId, other.Event.EventId))).teamId);
+    }
+
+    [Fact]
     public async Task Draft_scores_are_left_out_of_every_ranking()
     {
         await using var db = postgres.CreateContext();
