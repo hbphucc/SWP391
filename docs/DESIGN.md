@@ -77,7 +77,7 @@ The tests make the race happen every time instead of by luck. The first request 
 |---|---|
 | Stolen session | The token is in an HttpOnly cookie that scripts cannot read. Changing a password or role ends existing sessions |
 | Cross-site requests | Every write must come from an allowed origin |
-| Password guessing | Accounts lock after five failures. Sign-in, registration and reset are limited to ten requests a minute per address |
+| Password guessing | Accounts lock after five failures. Sign-in, registration and reset are limited to ten requests a minute per address. A reset code ends after five wrong tries, and an account gets five codes an hour, whatever the address |
 | Harmful uploads | Type is checked from the file's contents, not only its name |
 | Exposed personal data | An email is shown only to the person's own team and to staff. Logs leave out query strings |
 | Vulnerable packages, leaked secrets | Checked on every pull request and weekly |
@@ -104,6 +104,7 @@ Lists that keep growing (users, audit log, notifications) are paged and filtered
 - Notifications are sent after the results are saved. If sending fails or the server stops in between, the results stand but some people are not told.
 - Chat and team pages ask the server for updates every few seconds. There are no WebSockets.
 - Uploaded files are stored in the database. That is simple to back up, but would not suit large files.
+- Someone who knows an email can use up its five reset codes an hour, so the owner may have to wait for a new one. Signing in still works.
 - The request limit is counted in memory, so it applies per server. Running several servers would need a shared counter.
 - Tables are created and updated when the API starts. With several servers this should be a separate deployment step.
 - Metrics are collected only while the [dashboard](OPERATIONS.md) is running, and its alerts are not sent anywhere.

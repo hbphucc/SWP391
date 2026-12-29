@@ -25,12 +25,12 @@ export default function ForgotPasswordPage() {
     setLoading(true);
 
     try {
-      await apiRequest("/Auth/forgot-password", {
+      const answer = await apiRequest<{ message: string }>("/Auth/forgot-password", {
         method: "POST",
         body: JSON.stringify({ email }),
       });
 
-      message.success("OTP sent to your email.");
+      message.success(answer.message);
       setStep("otp");
     } catch (err) {
       message.error(err instanceof Error ? err.message : "Could not send OTP.");
@@ -131,7 +131,7 @@ export default function ForgotPasswordPage() {
           <>
             <h1 className={`${styles.title} ${styles.compactTitle}`}>Enter OTP</h1>
             <p className={styles.subtitle}>
-              We sent a 6-digit code to <strong className={styles.emailStrong}>{email}</strong>
+              Enter the 6-digit code sent to <strong className={styles.emailStrong}>{email}</strong>
             </p>
 
             <form onSubmit={resetPassword} className={styles.form}>
