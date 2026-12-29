@@ -294,55 +294,47 @@ namespace SEAL.NET.Services.Implementations
             }
 
             var submissions = await query
-                .Include(s => s.Team)
-                    .ThenInclude(t => t.Category)
-                .Include(s => s.Round)
-                .ToListAsync();
-
-            var submissionIds = submissions.Select(s => s.SubmissionId).ToList();
-
-            // A draft for an earlier revision has to be given again, so it does not count as scored.
-            var scoresQuery = _context.Scores
-                .Where(s => submissionIds.Contains(s.SubmissionId) &&
-                            (s.IsLocked || s.SubmissionRevision == s.Submission!.Revision));
-
-            if (!isAdmin)
-            {
-                scoresQuery = scoresQuery.Where(s => s.JudgeId == userId);
-            }
-
-            var userScores = await scoresQuery.ToListAsync();
-
-            var result = submissions.Select(s =>
-            {
-                var scoresForSub = userScores.Where(sc => sc.SubmissionId == s.SubmissionId).ToList();
-                var status = "pending";
-                if (scoresForSub.Any())
-                {
-                    status = scoresForSub.All(sc => sc.IsLocked) ? "locked" : "scored";
-                }
-
-                return new
+                .Select(s => new
                 {
                     s.SubmissionId,
                     s.RepositoryUrl,
                     s.DemoUrl,
                     s.SlideUrl,
                     s.SubmittedAt,
-                    status,
                     team = new
                     {
-                        s.Team!.TeamId,
+                        s.Team.TeamId,
                         s.Team.TeamName,
-                        category = s.Team.Category!.CategoryName
+                        category = s.Team.Category.CategoryName
                     },
                     round = new
                     {
-                        s.Round!.RoundId,
+                        s.Round.RoundId,
                         s.Round.RoundName
                     }
-                };
-            }).ToList();
+                })
+                .ToListAsync();
+
+            // A draft for an earlier revision has to be given again, so it does not count as scored.
+            var scored = await query
+                .SelectMany(s => s.Scores.Where(score =>
+                    (isAdmin || score.JudgeId == userId) &&
+                    (score.IsLocked || score.SubmissionRevision == s.Revision)))
+                .GroupBy(score => score.SubmissionId)
+                .Select(marks => new { SubmissionId = marks.Key, HasDraft = marks.Count(score => !score.IsLocked) > 0 })
+                .ToDictionaryAsync(marks => marks.SubmissionId, marks => marks.HasDraft ? "scored" : "locked");
+
+            var result = submissions.Select(s => new
+            {
+                s.SubmissionId,
+                s.RepositoryUrl,
+                s.DemoUrl,
+                s.SlideUrl,
+                s.SubmittedAt,
+                status = scored.GetValueOrDefault(s.SubmissionId, "pending"),
+                s.team,
+                s.round
+            });
 
             return ServiceResult.Ok(result);
         }

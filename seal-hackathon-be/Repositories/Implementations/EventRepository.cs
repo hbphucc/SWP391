@@ -11,30 +11,12 @@ namespace SEAL.NET.Repositories.Implementations
         {
         }
 
-        public async Task<List<Event>> GetEventsWithDetailsAsync()
-        {
-            return await _context.Events
-                .AsNoTracking()
-                .Include(e => e.Categories)
-                    .ThenInclude(c => c.Teams)
-                .Include(e => e.Rounds)
-                    .ThenInclude(r => r.Submissions)
-                .Include(e => e.Rounds)
-                    .ThenInclude(r => r.PromptDocument)
-                .AsSplitQuery()
-                .OrderByDescending(e => e.CreatedAt)
-                .ToListAsync();
-        }
-
+        /// <summary>The event with its categories and rounds, to be changed.</summary>
         public async Task<Event?> GetEventDetailAsync(Guid eventId)
         {
             return await _context.Events
                 .Include(e => e.Categories)
-                    .ThenInclude(c => c.Teams)
                 .Include(e => e.Rounds)
-                    .ThenInclude(r => r.Submissions)
-                .Include(e => e.Rounds)
-                    .ThenInclude(r => r.PromptDocument)
                 .AsSplitQuery()
                 .FirstOrDefaultAsync(e => e.EventId == eventId);
         }

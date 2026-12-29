@@ -123,14 +123,16 @@ namespace SEAL.NET.Services.Implementations
         {
             var history = await _context.Notifications
                 .Where(n => n.IsBroadcast && n.BroadcastId != null)
-                .GroupBy(n => n.BroadcastId)
+                // Everybody got the same text at the same time. Asking for the first of each
+                // group instead made the database search the table again for every column.
+                .GroupBy(n => new { n.BroadcastId, n.Title, n.Message, n.Type, n.CreatedAt })
                 .Select(g => new BroadcastNotificationHistoryDto
                 {
-                    BroadcastId = g.Key!.Value,
-                    Title = g.First().Title,
-                    Message = g.First().Message,
-                    Type = g.First().Type,
-                    CreatedAt = g.First().CreatedAt,
+                    BroadcastId = g.Key.BroadcastId!.Value,
+                    Title = g.Key.Title,
+                    Message = g.Key.Message,
+                    Type = g.Key.Type,
+                    CreatedAt = g.Key.CreatedAt,
                     RecipientCount = g.Count()
                 })
                 .OrderByDescending(h => h.CreatedAt)

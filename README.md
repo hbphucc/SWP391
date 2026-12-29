@@ -84,7 +84,7 @@ flowchart LR
     API --> GOOGLE["Google sign-in"]
 ```
 
-[docs/DESIGN.md](docs/DESIGN.md) explains the scoring rules, how simultaneous requests are handled, the security choices, and the known limits. [docs/BUSINESS_RULES.md](docs/BUSINESS_RULES.md) lists what each state of an event, round and team allows.
+[docs/DESIGN.md](docs/DESIGN.md) explains the scoring rules, how simultaneous requests are handled, the security choices, and the known limits. [docs/BUSINESS_RULES.md](docs/BUSINESS_RULES.md) lists what each state of an event, round and team allows. [docs/BENCHMARK.md](docs/BENCHMARK.md) has the load test, what was slow and what changed.
 
 ## Engineering challenges
 
@@ -195,7 +195,8 @@ seal-hackathon-be/         ASP.NET Core API
   Services/                Business rules
   Data/, Migrations/       Database context, startup data, schema history
 seal-hackathon-be.Tests/   Unit and integration tests
-docs/                      Design notes
+benchmarks/                Load test with k6
+docs/                      Design notes and benchmark
 ```
 
 ## My contributions

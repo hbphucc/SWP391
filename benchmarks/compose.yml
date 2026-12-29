@@ -1,0 +1,48 @@
+# The backend with an empty database, and k6 to put load on it. Used by run.sh, which sets
+# the variables. Nothing is published to the host, and the data is gone with the containers.
+name: seal-benchmark
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: seal
+      POSTGRES_PASSWORD: ${BENCH_SECRET}
+      POSTGRES_DB: seal
+    # Every statement is counted and timed, see queries.sql.
+    command: -c shared_preload_libraries=pg_stat_statements -c track_io_timing=on
+    cpus: 1
+    mem_limit: 1g
+    shm_size: 256m
+    healthcheck:
+      test: pg_isready -U seal -d seal
+      interval: 1s
+      retries: 60
+
+  api:
+    build: ${BENCH_BACKEND:-../seal-hackathon-be}
+    environment:
+      DATABASE_URL: Host=db;Database=seal;Username=seal;Password=${BENCH_SECRET}
+      Jwt__Key: ${BENCH_SECRET}
+      Jwt__Issuer: benchmark
+      Jwt__Audience: benchmark
+      Jwt__ExpireDays: "1"
+      Cors__AllowedOrigins__0: http://benchmark
+      AdminBootstrap__Enabled: "true"
+      AdminBootstrap__Email: admin@example.com
+      AdminBootstrap__Password: ${BENCH_PASSWORD}
+    cpus: 1
+    mem_limit: 512m
+    depends_on:
+      db:
+        condition: service_healthy
+
+  k6:
+    image: grafana/k6:2.4.0
+    profiles: [load]
+    environment:
+      BENCH_PASSWORD: ${BENCH_PASSWORD}
+      K6_NO_USAGE_REPORT: "true"
+    volumes:
+      - ./load.js:/load.js:ro
+    depends_on: [api]

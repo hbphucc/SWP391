@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using SEAL.NET.DTOs.Team;
+using SEAL.NET.Models.Enums;
 using SEAL.NET.Services.Common;
 using SEAL.NET.Services.Interfaces;
 using System.Security.Claims;
@@ -26,8 +27,8 @@ namespace SEAL.NET.Controllers
         }
 
         [HttpGet]
-        public async Task<IActionResult> GetTeams()
-            => this.ToActionResult(await _adminTeamService.GetTeamsAsync());
+        public async Task<IActionResult> GetTeams([FromQuery] Guid? eventId, [FromQuery] TeamStatus? status)
+            => this.ToActionResult(await _adminTeamService.GetTeamsAsync(eventId, status));
 
         [HttpPut("{teamId}/approve")]
         public async Task<IActionResult> ApproveTeam(Guid teamId)

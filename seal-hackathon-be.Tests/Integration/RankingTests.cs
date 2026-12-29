@@ -1,6 +1,10 @@
+using System.Data.Common;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using SEAL.NET.Models.Entities;
 using SEAL.NET.Models.Enums;
+using SEAL.NET.Repositories.Implementations;
 using SEAL.NET.Services.Implementations;
 using SEAL.NET.Tests.Support;
 
@@ -121,6 +125,89 @@ public class RankingTests(PostgresFixture postgres)
         Assert.Equal([1, 2, 3, 4], rows.Select(r => r.rank));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_category_ranking_has_only_its_teams_and_no_drafts(bool isFinalRound)
+    {
+        await using var db = postgres.CreateContext();
+        var competition = new Competition(db);
+        var round = competition.AddRound();
+        if (!isFinalRound) competition.AddRound();
+        var criteria = competition.AddCriteria(round, weight: 100, maxScore: 10);
+        var team = competition.AddTeam();
+        var submission = competition.AddSubmission(team, round);
+        competition.AddScore(submission, competition.AddJudge(round), criteria, 6);
+        competition.AddScore(submission, competition.AddJudge(round), criteria, 1, isLocked: false);
+        var other = new Category { CategoryName = "Mobile", EventId = competition.Event.EventId };
+        competition.Add(other);
+        var elsewhere = competition.AddTeam();
+        elsewhere.CategoryId = other.CategoryId;
+        competition.AddSubmission(elsewhere, round);
+        competition.AddTeam(); // did not submit
+        await competition.SaveAsync();
+        var rankings = new RankingService(db);
+
+        var row = Assert.Single(Rows(await rankings.GetCategoryRoundRankingAsync(competition.Category.CategoryId, round.RoundId)));
+
+        Assert.Equal((team.TeamId, 60m), (row.teamId, row.totalScore));
+        Assert.Equal([team.TeamId, elsewhere.TeamId], Rows(await rankings.GetRoundRankingAsync(round.RoundId)).Select(r => r.teamId));
+    }
+
+    /// <summary>Does something just before the marks are read, when the teams already have been.</summary>
+    private sealed class BeforeMarks(Func<Task> act) : DbCommandInterceptor
+    {
+        public bool Happened { get; private set; }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (!Happened && command.CommandText.Contains("\"Scores\""))
+            {
+                Happened = true;
+                await act();
+            }
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task A_ranking_can_be_opened_while_its_event_is_deleted()
+    {
+        await using var setup = postgres.CreateContext();
+        var competition = new Competition(setup);
+        var round = competition.AddRound();
+        competition.AddSubmission(competition.AddTeam(), round);
+        await competition.SaveAsync();
+        var deletion = new BeforeMarks(async () =>
+        {
+            await using var admin = postgres.CreateContext();
+            await new EventRepository(admin).HardDeleteAsync(competition.Event.EventId);
+        });
+        await using var db = postgres.CreateContext(deletion);
+
+        Assert.Empty(Rows(await new RankingService(db).GetRoundRankingAsync(round.RoundId)));
+        Assert.True(deletion.Happened);
+    }
+
+    [Fact]
+    public async Task The_last_round_shows_the_average_and_earlier_rounds_their_own_score()
+    {
+        await using var db = postgres.CreateContext();
+        var competition = new Competition(db);
+        var (qualifier, final) = (competition.AddRound(), competition.AddRound());
+        var team = competition.AddTeam();
+        foreach (var (round, score) in new[] { (qualifier, 6m), (final, 10m) })
+            competition.AddScore(
+                competition.AddSubmission(team, round), competition.AddJudge(round),
+                competition.AddCriteria(round, weight: 100, maxScore: 10), score);
+        await competition.SaveAsync();
+        var rankings = new RankingService(db);
+
+        Assert.Equal(60m, Assert.Single(Rows(await rankings.GetRoundRankingAsync(qualifier.RoundId))).totalScore);
+        Assert.Equal(80m, Assert.Single(Rows(await rankings.GetRoundRankingAsync(final.RoundId))).totalScore);
+    }
+
     [Fact]
     public async Task Overall_score_counts_a_missed_round_as_zero_and_ignores_calibration()
     {
@@ -143,6 +230,45 @@ public class RankingTests(PostgresFixture postgres)
             await new RankingService(db).GetEventOverallRankingAsync(competition.Event.EventId)));
 
         Assert.Equal(40m, row.totalScore); // (80 + 0) / 2
+    }
+
+    [Fact]
+    public async Task Practice_rounds_do_not_count_as_submitted_rounds()
+    {
+        await using var db = postgres.CreateContext();
+        var competition = new Competition(db);
+        var (practice, played) = (competition.AddRound(isCalibration: true), competition.AddRound());
+        competition.AddRound(); // not submitted to
+        (practice.RoundName, played.RoundName) = ("Practice", "Qualifier");
+        var team = competition.AddTeam();
+        competition.AddSubmission(team, practice);
+        competition.AddSubmission(team, played);
+        await competition.SaveAsync();
+        var rankings = new RankingService(db);
+        var eventId = competition.Event.EventId;
+
+        var overall = JsonSerializer.SerializeToElement(await rankings.GetEventOverallRankingAsync(eventId))[0];
+        var report = JsonSerializer.SerializeToElement(await rankings.GetEventReportAsync(eventId))[0];
+
+        foreach (var row in new[] { overall, report })
+            Assert.Equal((1, 2), (row.GetProperty("submittedRounds").GetInt32(), row.GetProperty("totalRounds").GetInt32()));
+        Assert.Equal("Qualifier", report.GetProperty("submittedRoundNames").GetString());
+    }
+
+    [Fact]
+    public async Task A_category_of_another_event_has_no_overall_ranking()
+    {
+        await using var db = postgres.CreateContext();
+        var (asked, other) = (new Competition(db), new Competition(db));
+        asked.AddRound();
+        asked.AddTeam();
+        var team = other.AddTeam();
+        await db.SaveChangesAsync();
+        var rankings = new RankingService(db);
+
+        Assert.Empty(Rows(await rankings.GetCategoryEventOverallRankingAsync(other.Category.CategoryId, asked.Event.EventId)));
+        Assert.Equal(team.TeamId, Assert.Single(
+            Rows(await rankings.GetCategoryEventOverallRankingAsync(other.Category.CategoryId, other.Event.EventId))).teamId);
     }
 
     [Fact]

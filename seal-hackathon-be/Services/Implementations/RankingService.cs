@@ -10,17 +10,6 @@ namespace SEAL.NET.Services.Implementations
 {
     public class RankingService : IRankingService
     {
-        private static readonly TeamStatus[] RankableTeamStatuses =
-        [
-            TeamStatus.Pending,
-            TeamStatus.Approved,
-            TeamStatus.Active,
-            TeamStatus.Champion,
-            TeamStatus.Eliminated,
-            TeamStatus.Rejected,
-            TeamStatus.Withdrawn
-        ];
-
         private readonly ApplicationDbContext _context;
 
         public RankingService(ApplicationDbContext context)
@@ -28,423 +17,209 @@ namespace SEAL.NET.Services.Implementations
             _context = context;
         }
 
+        private sealed record RankedTeam(
+            Guid TeamId,
+            string TeamName,
+            string CategoryName,
+            string Status,
+            string? CurrentRoundName,
+            int? FinalRank,
+            string? FinalPrize,
+            string? EliminationReason,
+            DateTime? EliminatedAt)
+        {
+            public List<Project> Projects { get; init; } = [];
+
+            public decimal ScoreIn(Guid roundId) =>
+                ScoreRules.SubmissionScore(Projects.Find(p => p.RoundId == roundId)?.FinalMarks ?? []);
+
+            public decimal AverageAcross(IReadOnlyCollection<Round> rounds) =>
+                ScoreRules.AverageAcrossRounds(rounds, round => ScoreIn(round.RoundId));
+
+            public List<Round> SubmittedTo(IEnumerable<Round> rounds) =>
+                rounds.Where(round => Projects.Exists(p => p.RoundId == round.RoundId)).ToList();
+
+            /// <summary>
+            /// Null for a team that never submitted, which the order puts last. Practice rounds do
+            /// not count here, as they do not count in the score.
+            /// </summary>
+            public DateTime? LastSubmittedAt(IReadOnlyCollection<Round> scoredRounds) =>
+                Projects
+                    .Where(p => scoredRounds.Any(round => round.RoundId == p.RoundId))
+                    .Max(p => (DateTime?)p.SubmittedAt);
+        }
+
+        private sealed record Project(Guid SubmissionId, Guid TeamId, Guid RoundId, DateTime SubmittedAt, List<Mark> FinalMarks);
+
         /// <summary>
-        /// The score a team must reach to pass this round — the same rule
-        /// RoundService.AdvanceRoundAsync applies when it advances or eliminates.
-        /// Exposed on every ranking row so the UI can colour scores against the real
-        /// bar instead of guessing at a hard-coded one.
+        /// Anyone can open a ranking, so only what it shows is read. Whole teams, criteria and
+        /// the judges' comments, repeated for every mark, were most of the work before.
         /// </summary>
-        private async Task<decimal> GetPassThresholdAsync(Round round)
+        private async Task<List<RankedTeam>> LoadTeamsAsync(IQueryable<Team> teams)
         {
-            var weightSum = await _context.Criteria
-                .Where(c => c.RoundId == round.RoundId)
-                .SumAsync(c => (decimal?)c.Weight) ?? 0m;
+            var rows = await teams
+                .Select(t => new
+                {
+                    t.TeamId,
+                    t.TeamName,
+                    t.Category.CategoryName,
+                    t.Status,
+                    CurrentRoundName = t.CurrentRound == null ? null : t.CurrentRound.RoundName,
+                    t.FinalRank,
+                    t.FinalPrize,
+                    t.EliminationReason,
+                    t.EliminatedAt
+                })
+                .ToListAsync();
 
-            return ScoreRules.PassThreshold(round, weightSum);
+            var projects = await teams
+                .SelectMany(t => t.Submissions)
+                .Select(s => new Project(
+                    s.SubmissionId, s.TeamId, s.RoundId, s.SubmittedAt,
+                    s.Scores
+                        .Where(score => score.IsLocked)
+                        .Select(score => new Mark(
+                            score.JudgeId, score.ScoreValue, score.Criteria!.MaxScore, score.Criteria.Weight))
+                        .ToList()))
+                .ToListAsync();
+            var projectsOf = projects.ToLookup(p => p.TeamId);
+
+            return rows.ConvertAll(t => new RankedTeam(
+                t.TeamId, t.TeamName, t.CategoryName, t.Status.ToString(), t.CurrentRoundName,
+                t.FinalRank, t.FinalPrize, t.EliminationReason, t.EliminatedAt)
+            {
+                Projects = projectsOf[t.TeamId].ToList()
+            });
         }
 
-        public async Task<object> GetRoundRankingAsync(Guid roundId)
+        public Task<object> GetRoundRankingAsync(Guid roundId) =>
+            RoundRankingAsync(roundId, t => true);
+
+        public Task<object> GetCategoryRoundRankingAsync(Guid categoryId, Guid roundId) =>
+            RoundRankingAsync(roundId, t => t.CategoryId == categoryId);
+
+        /// <summary>The teams that submitted to the round. The last round shows the final scores.</summary>
+        private async Task<object> RoundRankingAsync(Guid roundId, Expression<Func<Team, bool>> scope)
         {
-            var currentRound = await _context.Rounds.Include(r => r.Event).FirstOrDefaultAsync(r => r.RoundId == roundId);
+            var rounds = await _context.Rounds.AsNoTracking()
+                .Where(r => r.Event.Rounds.Any(other => other.RoundId == roundId))
+                .ToListAsync();
+            var currentRound = rounds.Find(r => r.RoundId == roundId);
             if (currentRound == null) return new List<object>();
-            var isFinalRound = !await _context.Rounds.AnyAsync(r => r.EventId == currentRound.EventId && r.RoundOrder > currentRound.RoundOrder && !r.IsCalibration);
-            var passThreshold = await GetPassThresholdAsync(currentRound);
 
-            if (isFinalRound)
-            {
-                var allRounds = await _context.Rounds
-                    // Calibration rounds are practice; averaging them in would drag
-                    // every team's final score toward their warm-up performance.
-                    .Where(r => r.EventId == currentRound.EventId && !r.IsCalibration)
-                    .ToListAsync();
+            // Practice rounds would drag every final score toward the warm-up.
+            var scoredRounds = rounds.Where(r => !r.IsCalibration).ToList();
+            var isFinalRound = !scoredRounds.Exists(r => r.RoundOrder > currentRound.RoundOrder);
 
-                var submissions = await _context.Submissions
-                    .Include(s => s.Team)
-                        .ThenInclude(t => t!.Category)
-                    .Include(s => s.Team)
-                        .ThenInclude(t => t!.CurrentRound)
-                    .Include(s => s.Team)
-                        .ThenInclude(t => t!.Submissions)
-                            .ThenInclude(sub => sub.Scores)
-                                .ThenInclude(sc => sc.Criteria)
-                    .Where(s =>
-                        s.RoundId == roundId &&
-                        s.Team != null &&
-                        RankableTeamStatuses.Contains(s.Team.Status))
-                    .ToListAsync();
+            // The same rule advances a round, so the page can colour scores against the real bar.
+            var totalWeight = await _context.Criteria.Where(c => c.RoundId == roundId).SumAsync(c => c.Weight);
+            var passThreshold = ScoreRules.PassThreshold(currentRound, totalWeight);
 
-                var teamResults = new List<dynamic>();
+            var teams = await LoadTeamsAsync(_context.Teams
+                .Where(scope)
+                .Where(t => t.Submissions.Any(s => s.RoundId == roundId)));
 
-                foreach (var sub in submissions)
-                {
-                    var team = sub.Team;
-                    if (team == null) continue;
-
-                    var averageScore = ScoreRules.AverageAcrossRounds(team, allRounds);
-
-                    teamResults.Add(new
-                    {
-                        sub.SubmissionId,
-                        teamId = team.TeamId,
-                        teamName = team.TeamName,
-                        categoryName = team.Category?.CategoryName ?? string.Empty,
-                        status = team.Status.ToString(),
-                        currentRoundName = team.CurrentRound?.RoundName,
-                        finalRank = team.FinalRank,
-                        finalPrize = team.FinalPrize,
-                        eliminationReason = team.EliminationReason,
-                        eliminatedAt = team.EliminatedAt,
-                        totalScore = averageScore,
-                        submittedAt = sub.SubmittedAt
-                    });
-                }
-
-                var sortedResults = teamResults
-                    .InRankOrder(x => x.totalScore, x => x.submittedAt, x => x.teamId)
-                    .ToList();
-
-                return sortedResults.Select((r, index) => new
+            return teams
+                .Select(team => (
+                    Team: team,
+                    Project: team.Projects.Find(p => p.RoundId == roundId)!,
+                    Score: isFinalRound ? team.AverageAcross(scoredRounds) : team.ScoreIn(roundId)))
+                // Teams and projects are read one after the other, and an admin can delete the event in between.
+                .Where(x => x.Project != null)
+                .InRankOrder(x => x.Score, x => x.Project.SubmittedAt, x => x.Team.TeamId)
+                .Select((x, index) => new
                 {
                     rank = index + 1,
-                    r.SubmissionId,
-                    r.teamId,
-                    r.teamName,
-                    r.categoryName,
-                    r.status,
-                    r.currentRoundName,
-                    r.finalRank,
-                    r.finalPrize,
-                    r.eliminationReason,
-                    r.eliminatedAt,
-                    r.totalScore,
+                    x.Project.SubmissionId,
+                    teamId = x.Team.TeamId,
+                    teamName = x.Team.TeamName,
+                    categoryName = x.Team.CategoryName,
+                    status = x.Team.Status,
+                    currentRoundName = x.Team.CurrentRoundName,
+                    finalRank = x.Team.FinalRank,
+                    finalPrize = x.Team.FinalPrize,
+                    eliminationReason = x.Team.EliminationReason,
+                    eliminatedAt = x.Team.EliminatedAt,
+                    totalScore = x.Score,
                     passThreshold,
-                    r.submittedAt
+                    submittedAt = x.Project.SubmittedAt
                 });
-            }
-            else
-            {
-                var submissions = await _context.Submissions
-                    .Include(s => s.Team)
-                        .ThenInclude(t => t!.Category)
-                    .Include(s => s.Team)
-                        .ThenInclude(t => t!.CurrentRound)
-                    .Include(s => s.Scores)
-                        .ThenInclude(sc => sc.Criteria)
-                    .Where(s =>
-                        s.RoundId == roundId &&
-                        s.Team != null &&
-                        RankableTeamStatuses.Contains(s.Team.Status))
-                    .ToListAsync();
-
-                var teamResults = submissions.Select(s => new
-                {
-                    s.SubmissionId,
-                    teamId = s.Team!.TeamId,
-                    teamName = s.Team.TeamName,
-                    categoryName = s.Team.Category?.CategoryName ?? string.Empty,
-                    status = s.Team.Status.ToString(),
-                    currentRoundName = s.Team.CurrentRound?.RoundName,
-                    finalRank = s.Team.FinalRank,
-                    finalPrize = s.Team.FinalPrize,
-                    eliminationReason = s.Team.EliminationReason,
-                    eliminatedAt = s.Team.EliminatedAt,
-                    totalScore = ScoreRules.SubmissionScore(s),
-                    submittedAt = s.SubmittedAt
-                })
-                .InRankOrder(x => x.totalScore, x => x.submittedAt, x => x.teamId)
-                .ToList();
-
-                return teamResults.Select((r, index) => new
-                {
-                    rank = index + 1,
-                    r.SubmissionId,
-                    r.teamId,
-                    r.teamName,
-                    r.categoryName,
-                    r.status,
-                    r.currentRoundName,
-                    r.finalRank,
-                    r.finalPrize,
-                    r.eliminationReason,
-                    r.eliminatedAt,
-                    r.totalScore,
-                    passThreshold,
-                    r.submittedAt
-                });
-            }
-        }
-
-        public async Task<object> GetCategoryRoundRankingAsync(Guid categoryId, Guid roundId)
-        {
-            var currentRound = await _context.Rounds.Include(r => r.Event).FirstOrDefaultAsync(r => r.RoundId == roundId);
-            if (currentRound == null) return new List<object>();
-            var isFinalRound = !await _context.Rounds.AnyAsync(r => r.EventId == currentRound.EventId && r.RoundOrder > currentRound.RoundOrder && !r.IsCalibration);
-            var passThreshold = await GetPassThresholdAsync(currentRound);
-
-            if (isFinalRound)
-            {
-                var allRounds = await _context.Rounds
-                    // Calibration rounds are practice; averaging them in would drag
-                    // every team's final score toward their warm-up performance.
-                    .Where(r => r.EventId == currentRound.EventId && !r.IsCalibration)
-                    .ToListAsync();
-
-                var submissions = await _context.Submissions
-                    .Include(s => s.Team)
-                        .ThenInclude(t => t!.CurrentRound)
-                    .Include(s => s.Team)
-                        .ThenInclude(t => t!.Submissions)
-                            .ThenInclude(sub => sub.Scores)
-                                .ThenInclude(sc => sc.Criteria)
-                    .Where(s =>
-                        s.RoundId == roundId &&
-                        s.Team != null &&
-                        s.Team.CategoryId == categoryId &&
-                        RankableTeamStatuses.Contains(s.Team.Status))
-                    .ToListAsync();
-
-                var teamResults = new List<dynamic>();
-
-                foreach (var sub in submissions)
-                {
-                    var team = sub.Team;
-                    if (team == null) continue;
-
-                    var averageScore = ScoreRules.AverageAcrossRounds(team, allRounds);
-
-                    teamResults.Add(new
-                    {
-                        sub.SubmissionId,
-                        teamId = team.TeamId,
-                        teamName = team.TeamName,
-                        status = team.Status.ToString(),
-                        currentRoundName = team.CurrentRound?.RoundName,
-                        finalRank = team.FinalRank,
-                        finalPrize = team.FinalPrize,
-                        eliminationReason = team.EliminationReason,
-                        eliminatedAt = team.EliminatedAt,
-                        totalScore = averageScore,
-                        submittedAt = sub.SubmittedAt
-                    });
-                }
-
-                var sortedResults = teamResults
-                    .InRankOrder(x => x.totalScore, x => x.submittedAt, x => x.teamId)
-                    .ToList();
-
-                return sortedResults.Select((r, index) => new
-                {
-                    rank = index + 1,
-                    r.SubmissionId,
-                    r.teamId,
-                    r.teamName,
-                    r.status,
-                    r.currentRoundName,
-                    r.finalRank,
-                    r.finalPrize,
-                    r.eliminationReason,
-                    r.eliminatedAt,
-                    r.totalScore,
-                    passThreshold,
-                    r.submittedAt
-                });
-            }
-            else
-            {
-                var submissions = await _context.Submissions
-                    .Include(s => s.Team)
-                        .ThenInclude(t => t!.CurrentRound)
-                    .Include(s => s.Scores)
-                        .ThenInclude(sc => sc.Criteria)
-                    .Where(s =>
-                        s.RoundId == roundId &&
-                        s.Team != null &&
-                        s.Team.CategoryId == categoryId &&
-                        RankableTeamStatuses.Contains(s.Team.Status))
-                    .ToListAsync();
-
-                var teamResults = submissions.Select(s => new
-                {
-                    s.SubmissionId,
-                    teamId = s.Team!.TeamId,
-                    teamName = s.Team.TeamName,
-                    status = s.Team.Status.ToString(),
-                    currentRoundName = s.Team.CurrentRound?.RoundName,
-                    finalRank = s.Team.FinalRank,
-                    finalPrize = s.Team.FinalPrize,
-                    eliminationReason = s.Team.EliminationReason,
-                    eliminatedAt = s.Team.EliminatedAt,
-                    totalScore = ScoreRules.SubmissionScore(s),
-                    submittedAt = s.SubmittedAt
-                })
-                .InRankOrder(x => x.totalScore, x => x.submittedAt, x => x.teamId)
-                .ToList();
-
-                return teamResults.Select((r, index) => new
-                {
-                    rank = index + 1,
-                    r.SubmissionId,
-                    r.teamId,
-                    r.teamName,
-                    r.status,
-                    r.currentRoundName,
-                    r.finalRank,
-                    r.finalPrize,
-                    r.eliminationReason,
-                    r.eliminatedAt,
-                    r.totalScore,
-                    passThreshold,
-                    r.submittedAt
-                });
-            }
         }
 
         public Task<object> GetEventOverallRankingAsync(Guid eventId) =>
             OverallRankingAsync(eventId, t => t.Category.EventId == eventId);
 
         public Task<object> GetCategoryEventOverallRankingAsync(Guid categoryId, Guid eventId) =>
-            OverallRankingAsync(eventId, t => t.CategoryId == categoryId);
+            OverallRankingAsync(eventId, t => t.CategoryId == categoryId && t.Category.EventId == eventId);
 
         private async Task<object> OverallRankingAsync(Guid eventId, Expression<Func<Team, bool>> scope)
         {
-            var allRounds = await _context.Rounds
+            var scoredRounds = await _context.Rounds.AsNoTracking()
                 .Where(r => r.EventId == eventId && !r.IsCalibration)
                 .ToListAsync();
+            var teams = await LoadTeamsAsync(_context.Teams.Where(scope));
 
-            var teams = await _context.Teams
-                .Include(t => t.Category)
-                .Include(t => t.CurrentRound)
-                .Include(t => t.Submissions)
-                    .ThenInclude(s => s.Scores)
-                        .ThenInclude(sc => sc.Criteria)
-                .Where(scope)
-                .Where(t => RankableTeamStatuses.Contains(t.Status))
-                .ToListAsync();
-
-            var teamResults = new List<dynamic>();
-
-            foreach (var team in teams)
-            {
-                var averageScore = ScoreRules.AverageAcrossRounds(team, allRounds);
-
-                teamResults.Add(new
+            return teams
+                .Select(team => (
+                    Team: team,
+                    Score: team.AverageAcross(scoredRounds),
+                    SubmittedAt: team.LastSubmittedAt(scoredRounds)))
+                .InRankOrder(x => x.Score, x => x.SubmittedAt, x => x.Team.TeamId)
+                .Select((x, index) => new
                 {
-                    SubmissionId = team.TeamId,
-                    teamId = team.TeamId,
-                    teamName = team.TeamName,
-                    categoryName = team.Category?.CategoryName ?? string.Empty,
-                    status = team.Status.ToString(),
-                    currentRoundName = team.CurrentRound?.RoundName,
-                    finalRank = team.FinalRank,
-                    finalPrize = team.FinalPrize,
-                    eliminationReason = team.EliminationReason,
-                    eliminatedAt = team.EliminatedAt,
-                    submittedRounds = team.Submissions.Select(s => s.RoundId).Distinct().Count(),
-                    totalRounds = allRounds.Count,
-                    totalScore = averageScore,
-                    submittedAt = LastSubmittedAt(team, allRounds)
+                    rank = index + 1,
+                    SubmissionId = x.Team.TeamId,
+                    teamId = x.Team.TeamId,
+                    teamName = x.Team.TeamName,
+                    categoryName = x.Team.CategoryName,
+                    status = x.Team.Status,
+                    currentRoundName = x.Team.CurrentRoundName,
+                    finalRank = x.Team.FinalRank,
+                    finalPrize = x.Team.FinalPrize,
+                    eliminationReason = x.Team.EliminationReason,
+                    eliminatedAt = x.Team.EliminatedAt,
+                    submittedRounds = x.Team.SubmittedTo(scoredRounds).Count,
+                    totalRounds = scoredRounds.Count,
+                    totalScore = x.Score,
+                    submittedAt = x.SubmittedAt
                 });
-            }
-
-            var sortedResults = teamResults
-                .InRankOrder(x => x.totalScore, x => x.submittedAt, x => x.teamId)
-                .ToList();
-
-            return sortedResults.Select((r, index) => new
-            {
-                rank = index + 1,
-                r.SubmissionId,
-                r.teamId,
-                r.teamName,
-                r.categoryName,
-                r.status,
-                r.currentRoundName,
-                r.finalRank,
-                r.finalPrize,
-                r.eliminationReason,
-                r.eliminatedAt,
-                r.submittedRounds,
-                r.totalRounds,
-                r.totalScore,
-                r.submittedAt
-            });
         }
-
-        /// <summary>
-        /// Null for a team that never submitted, which the order puts last. Practice rounds do
-        /// not count here, as they do not count in the score.
-        /// </summary>
-        private static DateTime? LastSubmittedAt(Team team, List<Round> scoredRounds) =>
-            team.Submissions
-                .Where(s => scoredRounds.Any(round => round.RoundId == s.RoundId))
-                .Max(s => (DateTime?)s.SubmittedAt);
 
         public async Task<object> GetEventReportAsync(Guid eventId)
         {
-            var eventItem = await _context.Events.FindAsync(eventId);
-            var allRounds = await _context.Rounds.AsNoTracking()
+            var scoredRounds = await _context.Rounds.AsNoTracking()
                 .Where(r => r.EventId == eventId && !r.IsCalibration)
                 .OrderBy(r => r.RoundOrder)
                 .ToListAsync();
-            var isCompleted = (eventItem != null && eventItem.Status == EventStatus.Completed) || (allRounds.Count > 0 && allRounds.All(r => r.IsCompleted));
+            var teams = await LoadTeamsAsync(_context.Teams.Where(t => t.Category.EventId == eventId));
 
-            var teams = await _context.Teams.AsNoTracking()
-                .Include(t => t.Category)
-                .Include(t => t.CurrentRound)
-                .Include(t => t.Submissions)
-                    .ThenInclude(s => s.Round)
-                .Include(t => t.Submissions)
-                    .ThenInclude(s => s.Scores)
-                        .ThenInclude(sc => sc.Criteria)
-                .Where(t => t.Category.EventId == eventId)
-                .ToListAsync();
-
-            var rows = teams
-                .Select(team =>
+            return teams
+                .Select(team => (
+                    Team: team,
+                    Score: team.AverageAcross(scoredRounds),
+                    SubmittedAt: team.LastSubmittedAt(scoredRounds)))
+                .InRankOrder(x => x.Score, x => x.SubmittedAt, x => x.Team.TeamId)
+                .Select((x, index) => new
                 {
-                    return new
-                    {
-                        teamId = team.TeamId,
-                        teamName = team.TeamName,
-                        categoryName = team.Category?.CategoryName ?? string.Empty,
-                        status = team.Status.ToString(),
-                        currentRoundName = team.CurrentRound?.RoundName,
-                        finalRank = team.FinalRank,
-                        finalPrize = team.FinalPrize,
-                        eliminationReason = team.EliminationReason,
-                        eliminatedAt = team.EliminatedAt,
-                        submittedRounds = team.Submissions.Select(s => s.RoundId).Distinct().Count(),
-                        submittedRoundNames = string.Join("; ", team.Submissions
-                            .OrderBy(s => s.Round?.RoundOrder ?? int.MaxValue)
-                            .Select(s => s.Round?.RoundName)
-                            .Where(name => !string.IsNullOrWhiteSpace(name))
-                            .Distinct()),
-                        totalRounds = allRounds.Count,
-                        averageScore = ScoreRules.AverageAcrossRounds(team, allRounds),
-                        lastSubmittedAt = LastSubmittedAt(team, allRounds)
-                    };
-                })
-                .InRankOrder(row => row.averageScore, row => row.lastSubmittedAt, row => row.teamId)
-                .ToList();
-
-            return rows.Select((row, index) => new
-            {
-                reportRank = index + 1,
-                row.teamId,
-                row.teamName,
-                row.categoryName,
-                row.status,
-                row.currentRoundName,
-                row.finalRank,
-                row.finalPrize,
-                row.eliminationReason,
-                row.eliminatedAt,
-                row.submittedRounds,
-                row.submittedRoundNames,
-                row.totalRounds,
-                row.averageScore,
-                row.lastSubmittedAt
-            });
+                    reportRank = index + 1,
+                    teamId = x.Team.TeamId,
+                    teamName = x.Team.TeamName,
+                    categoryName = x.Team.CategoryName,
+                    status = x.Team.Status,
+                    currentRoundName = x.Team.CurrentRoundName,
+                    finalRank = x.Team.FinalRank,
+                    finalPrize = x.Team.FinalPrize,
+                    eliminationReason = x.Team.EliminationReason,
+                    eliminatedAt = x.Team.EliminatedAt,
+                    submittedRounds = x.Team.SubmittedTo(scoredRounds).Count,
+                    submittedRoundNames = string.Join("; ", x.Team.SubmittedTo(scoredRounds)
+                        .Select(round => round.RoundName)
+                        .Where(name => !string.IsNullOrWhiteSpace(name))
+                        .Distinct()),
+                    totalRounds = scoredRounds.Count,
+                    averageScore = x.Score,
+                    lastSubmittedAt = x.SubmittedAt
+                });
         }
     }
 }

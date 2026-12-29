@@ -224,6 +224,8 @@ public class EventLifecycleTests(PostgresFixture postgres)
         var expected = canMove ? ServiceOutcome.Ok : ServiceOutcome.BadRequest;
         Assert.Equal(expected, await UpdateAsync(r => r.StartDate = r.StartDate.AddMinutes(-1)));
         Assert.Equal(expected, await UpdateAsync(r => r.RegistrationEndDate = r.RegistrationEndDate.AddHours(1)));
+        // A team has registered, so it cannot be made to look as if registration ended earlier.
+        Assert.Equal(ServiceOutcome.BadRequest, await UpdateAsync(r => r.RegistrationEndDate = DateTime.UtcNow.AddMinutes(-1)));
         Assert.Equal(ServiceOutcome.Ok, await UpdateAsync(r => r.EndDate = r.EndDate.AddDays(1)));
     }
 
