@@ -58,8 +58,8 @@ function signIn(name, n) {
 
 const isStudent = (vu) => vu % 10 < 6;
 const isJudge = (vu) => vu % 10 === 6;
-// The first fifteen teams of event 19, whose students are 4321 to 4380. With more people than
-// that some share an account, or signing in would take longer than the test.
+// 36 of the 60 students in the first fifteen teams of event 19, because only VUs ending in 0 to 5
+// are students. They share accounts, or signing in would take longer than the test.
 const student = (vu) => (vu - 1) % 60;
 const nameOf = (vu) => (isJudge(vu) ? `judge${(vu / 10 | 0) % 9}` : isStudent(vu) ? `student${4321 + student(vu)}` : null);
 

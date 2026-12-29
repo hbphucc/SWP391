@@ -23,7 +23,7 @@ QUERIES=1 benchmarks/run.sh ../old-version/seal-hackathon-be
 - **Machine:** the backend and PostgreSQL 16 in Docker with one CPU core each, 512 MB and 1 GB of memory, on an Apple M5 Pro. k6 runs on the same laptop.
 - **Data:** 20 events, 1,200 teams, 5,000 students, 1,710 submissions, 20,520 marks, 150,000 notifications and 120,000 chat messages. That is far more than the site has today. [`seed.sql`](../benchmarks/seed.sql) creates the same data every time.
 - **One request at a time:** what each request costs when nothing else happens.
-- **People at once:** six in ten have their team page open, which asks for the team, invitations and chat every 3 seconds. One in ten is a judge. The rest look at events and results. These are k6 virtual users, and they share 60 student and 9 judge accounts. A round with 100 people comes first and is not counted.
+- **People at once:** six in ten have their team page open, which asks for the team, invitations and chat every 3 seconds. One in ten is a judge. The rest look at events and results. These are k6 virtual users, and they share 36 student and 9 judge accounts. A round with 100 people comes first and is not counted.
 
 "Before" is commit `4522ab4`. Both versions ran the same script on the same data.
 
