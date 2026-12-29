@@ -50,7 +50,7 @@ Rules such as "at most five members" and "one team per event" need a read follow
 
 Serializable transactions would need no locks to be chosen, and were used before. But judges scoring different teams clashed too, because PostgreSQL tracks what was read in whole pages of a small table.
 
-Everything goes through the event's row. Work inside the event shares it: a score being saved also holds its submission, and a project being submitted or a change to a team also holds that team. Creating a team holds its track, and joining one holds the person's row, because the two teams someone could join at once are different rows. Changing the event or its rounds, closing a round included, holds the event alone. The order is always the event, then the team or submission, then the person, so two requests never wait for each other. So:
+Everything goes through the event's row. Work inside the event shares it: a score being saved also holds its submission, and a project being submitted or a change to a team also holds that team. Creating or renaming a team holds its track, so that two teams cannot take one name, and joining one holds the person's row, because the two teams someone could join at once are different rows. Changing the event or its rounds, closing a round included, holds the event alone. The order is always the event, then the team or submission, then the track, then the person, so two requests never wait for each other. So:
 
 - One judge's draft and final score are saved one after the other, and a late draft is refused.
 - Judges scoring different teams do not wait for each other.

@@ -73,8 +73,10 @@ A team needs 3 to 5 members to be approved.
 
 ⁴ Until the event is over. Teams can be created, and people added, invited or asked to join, only while registration is open. An invitation sent in time can still be accepted after that.
 
-An invitation is answered by the person invited. A request to join is answered by whoever leads the team at that moment, also after the leader has changed. There is one open invitation or request per person and team.
+An invitation is answered by the person invited. A request to join is answered by whoever leads the team at that moment, also after the leader has changed. There is one open invitation or request per person and team. However someone gets into a team (accepting, being added, creating one), their other open invitations and requests in that event are closed, so an old one cannot bring them back after they are removed.
 
-A removal request is answered once. It can be approved only while the team is approved (`TeamNotApproved`), and rejected at any time.
+Two teams of a track cannot have the same name. Capital letters and spaces around the name do not make it different.
+
+A removal request is answered once. It can be approved only while the team is approved (`TeamNotApproved`) and the person is in it (`MemberHasLeft`) without leading it (`MemberLeadsTeam`). It can be rejected at any time. It is cancelled when that person leaves, or when the team has to be approved again or is disbanded.
 
 Going below 3 members through a removal is refused with `TeamTooSmall`. Once the event is over, no team changes.
