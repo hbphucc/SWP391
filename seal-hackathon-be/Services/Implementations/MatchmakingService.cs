@@ -306,7 +306,6 @@ namespace SEAL.NET.Services.Implementations
                 return ServiceResult.BadRequest($"This team is already full (maximum {EventRules.MaxTeamSize} members).");
 
             var joiningId = invitation.JoiningUserId;
-            await _context.Database.ExecuteSqlAsync(EventLock.PersonJoining(joiningId));
 
             var eventId = team.Category.EventId;
             if (await _context.TeamMembers.AnyAsync(tm => tm.UserId == joiningId && tm.Team!.Category.EventId == eventId))

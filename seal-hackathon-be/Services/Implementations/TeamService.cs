@@ -161,7 +161,7 @@ namespace SEAL.NET.Services.Implementations
             List<Guid> invitedMemberIds = [];
 
             var result = await LockedTransaction.RunAsync(
-                _context, _logger, EventLock.ToCreateTeam(request.CategoryId, leaderId), async () =>
+                _context, _logger, EventLock.ToCreateTeam(request.CategoryId), async () =>
                 {
                     (var refusal, team, invitedMemberIds) = await TryCreateTeamAsync(leaderId, request);
                     if (refusal != null)
@@ -248,6 +248,8 @@ namespace SEAL.NET.Services.Implementations
 
             if (allMemberIds.Count < 3 || allMemberIds.Count > 5)
                 return (ServiceResult.BadRequest("A team must have 3 to 5 members including the leader."), null, []);
+
+            await _context.Database.ExecuteSqlAsync(EventLock.People([.. allMemberIds]));
 
             var existingUsers = await _context.Users
                 .Where(u => allMemberIds.Contains(u.Id))
@@ -627,6 +629,7 @@ namespace SEAL.NET.Services.Implementations
                 if (user == null)
                     return ServiceResult.NotFound("No active user found for that student code or email.");
 
+                await _context.Database.ExecuteSqlAsync(EventLock.People(user.Id));
                 var refusal = await RefuseNewMemberAsync(team, user);
                 if (refusal != null)
                     return refusal;
@@ -815,7 +818,7 @@ namespace SEAL.NET.Services.Implementations
                 if (registrationClosed != null)
                     return registrationClosed;
 
-                await _context.Database.ExecuteSqlAsync(EventLock.PersonJoining(request.UserId));
+                await _context.Database.ExecuteSqlAsync(EventLock.People(request.UserId));
                 var user = await _userManager.FindByIdAsync(request.UserId.ToString());
                 if (user == null)
                     return ServiceResult.NotFound("User not found.");
@@ -1238,6 +1241,7 @@ namespace SEAL.NET.Services.Implementations
                 if (team.Members.Any(m => m.UserId == currentUserId))
                     return ServiceResult.BadRequest("You are already a member of this team.");
 
+                await _context.Database.ExecuteSqlAsync(EventLock.People(currentUserId));
                 var pending = await FindPendingAsync(teamId, currentUserId);
                 if (pending != null)
                     return ServiceResult.BadRequest(pending.IsJoinRequest

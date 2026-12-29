@@ -71,10 +71,12 @@ export default function EventTimeEditor({
             <DateTimePickerField
               value={editForm.startDate}
               onChange={(value) => setEditForm((cur) => ({ ...cur, startDate: value }))}
-              disabled={updatingEvent || selectedEvent.hasSubmissions}
+              disabled={updatingEvent || eventHasStarted || selectedEvent.hasSubmissions}
             />
-            {selectedEvent.hasSubmissions && (
-              <span className="form-hint">Locked because this event already has submissions.</span>
+            {(eventHasStarted || selectedEvent.hasSubmissions) && (
+              <span className="form-hint">
+                {eventHasStarted ? "Locked: the event has already started." : "Locked because this event already has submissions."}
+              </span>
             )}
           </div>
           <div className="form-group">

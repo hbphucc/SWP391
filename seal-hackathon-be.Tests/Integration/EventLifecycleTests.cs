@@ -203,6 +203,30 @@ public class EventLifecycleTests(PostgresFixture postgres)
         Assert.Equal(ServiceOutcome.Ok, (await Update(Request(stored.EndDate))).Outcome);
     }
 
+    [Theory]
+    [InlineData(EventStatus.Ongoing, false)]
+    [InlineData(EventStatus.Published, true)] // it can still be postponed
+    public async Task Registration_cannot_open_again_once_the_event_runs(EventStatus status, bool canMove)
+    {
+        // The start is still to come in this scene, so only the status can tell that it runs.
+        var scene = await ArrangeAsync(s =>
+        {
+            s.Event.Status = status;
+            s.Competition.Remove(s.Submission);
+        });
+        async Task<ServiceOutcome> UpdateAsync(Action<UpdateEventRequest> change)
+        {
+            var stored = await WithAsync(db => db.Events.SingleAsync(e => e.EventId == scene.Event.EventId));
+            return (await WithAsync(db =>
+                Events(db).UpdateEventAsync(null, scene.Event.EventId, UpdateOf(stored, change)))).Outcome;
+        }
+
+        var expected = canMove ? ServiceOutcome.Ok : ServiceOutcome.BadRequest;
+        Assert.Equal(expected, await UpdateAsync(r => r.StartDate = r.StartDate.AddMinutes(-1)));
+        Assert.Equal(expected, await UpdateAsync(r => r.RegistrationEndDate = r.RegistrationEndDate.AddHours(1)));
+        Assert.Equal(ServiceOutcome.Ok, await UpdateAsync(r => r.EndDate = r.EndDate.AddDays(1)));
+    }
+
     // ---- Rounds ----
 
     private static UpdateRoundRequest Unchanged(Scene scene, Action<UpdateRoundRequest>? change = null)

@@ -10,7 +10,7 @@ namespace SEAL.NET.Services.Common
         /// Closes every open invitation and join request of someone who is joining a team, in
         /// the whole event: accepted for that team, rejected for the others. One left open
         /// would bring them back after they were removed. For every way into a team, inside
-        /// its transaction; the caller saves.
+        /// its transaction and with <see cref="EventLock.People"/> held; the caller saves.
         /// </summary>
         public static async Task SettleInvitationsAsync(ApplicationDbContext db, Guid userId, Guid teamId, Guid eventId)
         {

@@ -100,8 +100,8 @@ export function useAdminEventsData() {
     setEditingTime(true);
   };
 
-  // Once the event StartDate has passed the backend rejects any change to
-  // RegistrationEndDate; surface that here so admins see it before submitting.
+  // Once the event is running the backend rejects any change to its start and
+  // to RegistrationEndDate; surface that here so admins see it before submitting.
   const eventHasStarted = selectedEvent
     ? selectedEvent.status === "Ongoing" || selectedEvent.status === "Completed"
     : false;
@@ -112,13 +112,12 @@ export function useAdminEventsData() {
     const chainError = validateDateChain(editForm);
     if (chainError) { message.error(chainError); return; }
 
-    // Honors the post-submission lock: once submissions exist we keep the
-    // persisted StartDate. The backend rejects mismatches anyway, but this
-    // produces a clearer message and avoids an unnecessary round-trip.
-    const startDate = selectedEvent.hasSubmissions ? selectedEvent.startDate : toApiDate(editForm.startDate)!;
+    // Locked dates go back exactly as stored. The form only has whole minutes, so
+    // sending its value could look like a change and be refused.
+    const startDate = eventHasStarted || selectedEvent.hasSubmissions ? selectedEvent.startDate : toApiDate(editForm.startDate)!;
     const endDate = toApiDate(editForm.endDate)!;
     const registrationStartDate = toApiDate(editForm.registrationStartDate)!;
-    const eventHasStartedAtSubmit = Date.parse(selectedEvent.startDate) <= Date.now();
+    const eventHasStartedAtSubmit = eventHasStarted || Date.parse(selectedEvent.startDate) <= Date.now();
     const registrationEndDate = eventHasStartedAtSubmit
       ? selectedEvent.registrationEndDate
       : toApiDate(editForm.registrationEndDate)!;
@@ -129,7 +128,10 @@ export function useAdminEventsData() {
         method: "PUT",
         body: JSON.stringify({
           eventName: selectedEvent.eventName,
+          // Whatever is left out here is erased.
           description: selectedEvent.description ?? null,
+          posterUrl: selectedEvent.posterUrl ?? null,
+          winnerImageUrl: selectedEvent.winnerImageUrl ?? null,
           registrationStartDate,
           registrationEndDate,
           startDate,

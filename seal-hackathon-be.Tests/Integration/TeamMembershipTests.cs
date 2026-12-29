@@ -592,4 +592,106 @@ public class TeamMembershipTests(PostgresFixture postgres)
         await using var db = postgres.CreateContext();
         Assert.Equal("Orion", (await db.Teams.SingleAsync(t => t.CategoryId == category.CategoryId)).TeamName);
     }
+
+    // ---- One team adds someone while another writes to them ----
+
+    [Theory]
+    [InlineData("invite", true)]
+    [InlineData("ask", true)]
+    [InlineData("create", true)]
+    [InlineData("invite", false)]
+    [InlineData("ask", false)]
+    [InlineData("create", false)]
+    public async Task Someone_who_joins_a_team_has_no_open_invitation_left(string kind, bool joiningIsFirst)
+    {
+        var (joined, other, user, leader, peer, category) = await ArrangeAsync(c =>
+            (c.AddTeam(), c.AddTeam(), c.AddUser(), c.AddUser(), c.AddUser(), c.Category));
+        Task<ServiceResult> Join(ApplicationDbContext db) => AddMemberAsync(db, joined, user);
+        Task<ServiceResult> Write(ApplicationDbContext db) => kind switch
+        {
+            "invite" => InviteAsync(db, other, user),
+            "ask" => AskAsync(db, other, user),
+            _ => CreateTeamAsync(db, leader, category, "New", [user.Id, peer.Id])
+        };
+
+        var outcomes = await OverlapAsync(joiningIsFirst ? Join : Write, joiningIsFirst ? Write : Join);
+
+        Assert.Equal(joiningIsFirst ? OnlyTheFirst : (ServiceOutcome.Ok, ServiceOutcome.Ok), outcomes);
+        await using var db = postgres.CreateContext();
+        Assert.Equal(
+            joiningIsFirst ? [] : new[] { InvitationStatus.Rejected },
+            await db.TeamInvitations.Where(i => i.JoiningUserId == user.Id).Select(i => i.Status).ToArrayAsync());
+        Assert.Equal(2, await CountMembersAsync(joined));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Creating_a_team_while_being_added_to_another_leaves_the_leader_in_one(bool joiningIsFirst)
+    {
+        var (joined, user, members, category) = await ArrangeAsync(c =>
+            (c.AddTeam(), c.AddUser(), new[] { c.AddUser().Id, c.AddUser().Id }, c.Category));
+        Task<ServiceResult> Join(ApplicationDbContext db) => AddMemberAsync(db, joined, user);
+        Task<ServiceResult> Create(ApplicationDbContext db) => CreateTeamAsync(db, user, category, "New", members);
+
+        Assert.Equal(OnlyTheFirst, await OverlapAsync(joiningIsFirst ? Join : Create, joiningIsFirst ? Create : Join));
+
+        await using var db = postgres.CreateContext();
+        Assert.Equal(1, await db.TeamMembers.CountAsync(m => m.UserId == user.Id));
+    }
+
+    [Theory]
+    [InlineData("cancel", true)]
+    [InlineData("reject", true)]
+    [InlineData("disband", true)]
+    [InlineData("cancel", false)]
+    [InlineData("reject", false)]
+    [InlineData("disband", false)]
+    public async Task An_invitation_keeps_the_first_answer_it_got(string kind, bool joiningIsFirst)
+    {
+        var (joined, other, user, invitation) = await ArrangeAsync(c =>
+        {
+            var (joined, other, user) = (c.AddTeam(), c.AddTeam(), c.AddUser());
+            return (joined, other, user, c.Invite(other, user));
+        });
+        Task<ServiceResult> Join(ApplicationDbContext db) => AddMemberAsync(db, joined, user);
+        Task<ServiceResult> Close(ApplicationDbContext db) => kind switch
+        {
+            "cancel" => Matchmaking(db).CancelInvitationAsync(other.LeaderId, invitation.Id),
+            "reject" => Matchmaking(db).RejectInvitationAsync(user.Id, invitation.Id),
+            _ => WithTeamServiceAsync(db, s => s.LeaveTeamAsync(other.LeaderId, other.TeamId))
+        };
+
+        var outcomes = await OverlapAsync(joiningIsFirst ? Join : Close, joiningIsFirst ? Close : Join);
+
+        // A team can still be disbanded, but the invitation was settled before that.
+        Assert.Equal(joiningIsFirst && kind != "disband" ? OnlyTheFirst : (ServiceOutcome.Ok, ServiceOutcome.Ok), outcomes);
+        Assert.Equal(
+            joiningIsFirst || kind == "reject" ? InvitationStatus.Rejected : InvitationStatus.Cancelled,
+            (await StoredInvitationsAsync(other)).Single().Status);
+    }
+
+    [Fact]
+    public async Task Several_people_are_locked_in_one_order()
+    {
+        // The higher id is stored first, and found first without an index, so only the query puts them in order.
+        var ids = new[] { Guid.NewGuid(), Guid.NewGuid() }.OrderByDescending(id => id.ToString()).ToArray();
+        foreach (var id in ids)
+            await ArrangeAsync(c => c.AddUser().Id = id);
+        await using var holder = postgres.CreateContext();
+        await using var held = await holder.Database.BeginTransactionAsync();
+        await holder.Database.ExecuteSqlAsync(EventLock.People(ids[1]));
+
+        await using var other = postgres.CreateContext();
+        await using var waiting = await other.Database.BeginTransactionAsync();
+        await other.Database.ExecuteSqlRawAsync(
+            "SET LOCAL enable_indexscan = off; SET LOCAL enable_indexonlyscan = off; SET LOCAL enable_bitmapscan = off");
+        var both = other.Database.ExecuteSqlAsync(EventLock.People(ids));
+        await SaveGate.UntilWaitingOrDoneAsync(postgres, both);
+
+        // Whoever waits for the lower id does not hold the higher one yet.
+        await holder.Database.ExecuteSqlAsync($"""SELECT 1 FROM "Users" WHERE "Id" = {ids[0]} FOR NO KEY UPDATE NOWAIT""");
+        await held.CommitAsync();
+        await both;
+    }
 }

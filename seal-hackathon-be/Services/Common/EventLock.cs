@@ -33,18 +33,20 @@ namespace SEAL.NET.Services.Common
             """;
 
         /// <summary>
-        /// The track too, so that two new teams cannot take the same name in different case. The
-        /// leader joins the team, see <see cref="PersonJoining"/>.
+        /// The track too, so that two new teams cannot take the same name in different case.
+        /// The leader and the people invited come after it, see <see cref="People"/>.
         /// </summary>
-        public static FormattableString ToCreateTeam(Guid categoryId, Guid leaderId) =>
+        public static FormattableString ToCreateTeam(Guid categoryId) =>
             $"""
             SELECT 1 FROM "Events" e JOIN "Categories" c ON c."EventId" = e."EventId"
             WHERE c."CategoryId" = {categoryId} FOR SHARE OF e;
             SELECT 1 FROM "Categories" WHERE "CategoryId" = {categoryId} FOR NO KEY UPDATE;
-            SELECT 1 FROM "Users" WHERE "Id" = {leaderId} FOR NO KEY UPDATE;
             """;
 
-        /// <summary>Holds the team, so accepting, declining and cancelling an invitation take turns.</summary>
+        /// <summary>
+        /// Holds the team, so accepting, declining and cancelling an invitation take turns, and
+        /// the person it is about, see <see cref="People"/>.
+        /// </summary>
         public static FormattableString ToAnswerInvitation(Guid invitationId) =>
             $"""
             SELECT 1 FROM "Events" e
@@ -54,6 +56,8 @@ namespace SEAL.NET.Services.Common
             WHERE i."Id" = {invitationId} FOR SHARE OF e;
             SELECT 1 FROM "Teams" t JOIN "TeamInvitations" i ON i."TeamId" = t."TeamId"
             WHERE i."Id" = {invitationId} FOR NO KEY UPDATE OF t;
+            SELECT 1 FROM "Users" u JOIN "TeamInvitations" i ON i."JoiningUserId" = u."Id"
+            WHERE i."Id" = {invitationId} FOR NO KEY UPDATE OF u;
             """;
 
         /// <summary>
@@ -64,12 +68,14 @@ namespace SEAL.NET.Services.Common
             $"""SELECT 1 FROM "Categories" WHERE "CategoryId" = {categoryId} FOR NO KEY UPDATE""";
 
         /// <summary>
-        /// Taken last, before checking that someone is in no other team of the event. The two
-        /// teams they could be joining at the same moment are different rows, but the person
-        /// is one.
+        /// Taken last, by whatever puts someone in a team or writes an invitation or request
+        /// about them, before checking that they are in no other team of the event. The teams
+        /// involved are different rows, but the person is one. Several people are always locked
+        /// in the same order, so take them in one call. Disbanding a team does without, because
+        /// it only closes what is open.
         /// </summary>
-        public static FormattableString PersonJoining(Guid userId) =>
-            $"""SELECT 1 FROM "Users" WHERE "Id" = {userId} FOR NO KEY UPDATE""";
+        public static FormattableString People(params Guid[] userIds) =>
+            $"""SELECT 1 FROM "Users" WHERE "Id" = ANY({userIds}) ORDER BY "Id" FOR NO KEY UPDATE""";
 
         /// <summary>
         /// Holds the submission, so its links cannot change while a judge finalizes, and a

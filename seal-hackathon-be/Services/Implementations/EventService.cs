@@ -230,6 +230,10 @@ namespace SEAL.NET.Services.Implementations
                 return ServiceResult.BadRequest("Dates must satisfy RegistrationStartDate < RegistrationEndDate <= StartDate < EndDate.");
             }
 
+            // Its registration deadline cannot be after the start, so a later start would let it open again.
+            if (eventItem.Status == EventStatus.Ongoing && request.StartDate != eventItem.StartDate)
+                return ServiceResult.BadRequest("The start time cannot be changed while the event is running.");
+
             var hasSubmissions = await _eventRepository.HasSubmissionsAsync(id);
             if (hasSubmissions && request.StartDate != eventItem.StartDate)
                 return ServiceResult.BadRequest("The start time cannot be changed after a submission has been made. Only the end time can be updated.");
@@ -245,7 +249,7 @@ namespace SEAL.NET.Services.Implementations
             // Once the event has actually started, the registration window is frozen — admins
             // cannot extend (or shorten) it. Lets ongoing events stay predictable for teams.
             if (request.RegistrationEndDate != eventItem.RegistrationEndDate &&
-                eventItem.StartDate <= DateTime.UtcNow)
+                (eventItem.Status == EventStatus.Ongoing || eventItem.StartDate <= DateTime.UtcNow))
             {
                 return ServiceResult.BadRequest("RegistrationEndDate cannot be changed after the event has started.");
             }
