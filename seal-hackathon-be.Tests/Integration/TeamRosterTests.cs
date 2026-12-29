@@ -1,7 +1,5 @@
 using System.Text.Json;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using SEAL.NET.Data;
 using SEAL.NET.DTOs.Team;
@@ -40,16 +38,10 @@ public class TeamRosterTests(PostgresFixture postgres)
         return scene;
     }
 
-    private async Task<ServiceResult> TeamAsync(ApplicationDbContext db, Func<TeamService, Task<ServiceResult>> act)
-    {
-        var services = new ServiceCollection().AddLogging().AddSingleton(db);
-        services.AddIdentityCore<ApplicationUser>().AddEntityFrameworkStores<ApplicationDbContext>();
-        await using var provider = services.BuildServiceProvider();
-        return await act(new TeamService(
-            db, _notifications, provider.GetRequiredService<UserManager<ApplicationUser>>(), NullLogger<TeamService>.Instance));
-    }
+    private Task<ServiceResult> TeamAsync(ApplicationDbContext db, Func<TeamServices, Task<ServiceResult>> act) =>
+        TeamServices.RunAsync(db, _notifications, act);
 
-    private async Task<ServiceResult> TeamAsync(Func<TeamService, Task<ServiceResult>> act)
+    private async Task<ServiceResult> TeamAsync(Func<TeamServices, Task<ServiceResult>> act)
     {
         await using var db = postgres.CreateContext();
         return await TeamAsync(db, act);
@@ -85,7 +77,7 @@ public class TeamRosterTests(PostgresFixture postgres)
         var judge = running.AddJudge(round);
         await db.SaveChangesAsync();
 
-        var mine = JsonSerializer.SerializeToElement((await TeamAsync(s => s.GetMyTeamsAsync(person.Id))).Body)
+        var mine = JsonSerializer.SerializeToElement((await TeamAsync(s => s.Queries.GetMyTeamsAsync(person.Id))).Body)
             .EnumerateArray().ToList();
         Assert.Equal([newTeam.TeamId, oldTeam.TeamId], mine.Select(t => t.GetProperty("TeamId").GetGuid()));
         Assert.Equal([running.Event.EventId, past.Event.EventId],
@@ -93,8 +85,8 @@ public class TeamRosterTests(PostgresFixture postgres)
         Assert.Equal(judge.Id, mine[0].GetProperty("judge").GetProperty("id").GetGuid());
         Assert.Equal(JsonValueKind.Null, mine[1].GetProperty("judge").ValueKind);
 
-        Assert.Equal("EventEnded", CodeOf(await TeamAsync(s => s.LeaveTeamAsync(person.Id, oldTeam.TeamId))));
-        Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(s => s.LeaveTeamAsync(person.Id, newTeam.TeamId))).Outcome);
+        Assert.Equal("EventEnded", CodeOf(await TeamAsync(s => s.Teams.LeaveTeamAsync(person.Id, oldTeam.TeamId))));
+        Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(s => s.Teams.LeaveTeamAsync(person.Id, newTeam.TeamId))).Outcome);
 
         Assert.Equal((TeamStatus.Pending, 1), await StoredAsync(oldTeam));
         Assert.Equal((TeamStatus.Withdrawn, 0), await StoredAsync(newTeam));
@@ -116,7 +108,7 @@ public class TeamRosterTests(PostgresFixture postgres)
             await db.SaveChangesAsync(); // one by one, or EF Core sorts them
         }
 
-        var mine = JsonSerializer.SerializeToElement((await TeamAsync(s => s.GetMyTeamsAsync(scene.LeaderId))).Body);
+        var mine = JsonSerializer.SerializeToElement((await TeamAsync(s => s.Queries.GetMyTeamsAsync(scene.LeaderId))).Body);
 
         Assert.Equal(scene.MemberId, mine[0].GetProperty("judge").GetProperty("id").GetGuid());
     }
@@ -130,18 +122,18 @@ public class TeamRosterTests(PostgresFixture postgres)
 
         foreach (var userId in new[] { stranger, scene.MemberId })
         {
-            Func<TeamService, Task<ServiceResult>>[] leaderOnly =
+            Func<TeamServices, Task<ServiceResult>>[] leaderOnly =
             [
-                s => s.UpdateTeamAsync(userId, id, new UpdateTeamRequest { TeamName = "Taken" }),
-                s => s.TransferLeaderAsync(userId, id, new TransferLeaderRequest { NewLeaderStudentCodeOrEmail = "x" }),
-                s => s.InviteMemberAsync(userId, new CreateInvitationRequest { TeamId = id, StudentCodeOrEmail = "x" }),
-                s => s.RemoveMemberAsync(userId, id, scene.MemberId),
-                s => s.CreateKickRequestAsync(userId, id, scene.MemberId, new CreateKickRequestRequest { Reason = "x" })
+                s => s.Teams.UpdateTeamAsync(userId, id, new UpdateTeamRequest { TeamName = "Taken" }),
+                s => s.Teams.TransferLeaderAsync(userId, id, new TransferLeaderRequest { NewLeaderStudentCodeOrEmail = "x" }),
+                s => s.Joining.InviteMemberAsync(userId, new CreateInvitationRequest { TeamId = id, StudentCodeOrEmail = "x" }),
+                s => s.Teams.RemoveMemberAsync(userId, id, scene.MemberId),
+                s => s.KickRequests.CreateKickRequestAsync(userId, id, scene.MemberId, new CreateKickRequestRequest { Reason = "x" })
             ];
             foreach (var act in leaderOnly)
                 Assert.Equal(ServiceOutcome.Forbidden, (await TeamAsync(act)).Outcome);
         }
-        Assert.Equal(ServiceOutcome.NotFound, (await TeamAsync(s => s.LeaveTeamAsync(stranger, id))).Outcome);
+        Assert.Equal(ServiceOutcome.NotFound, (await TeamAsync(s => s.Teams.LeaveTeamAsync(stranger, id))).Outcome);
 
         await using var db = postgres.CreateContext();
         var matchmaking = new MatchmakingService(db, _notifications, NullLogger<MatchmakingService>.Instance);
@@ -164,7 +156,7 @@ public class TeamRosterTests(PostgresFixture postgres)
         Assert.Contains(other.MemberId, suggested);
         Assert.DoesNotContain(scene.MemberId, suggested);
 
-        Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(s => s.InviteMemberAsync(scene.LeaderId,
+        Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(s => s.Joining.InviteMemberAsync(scene.LeaderId,
             new CreateInvitationRequest { TeamId = scene.Team.TeamId, InviteeUserId = other.MemberId }))).Outcome);
         Assert.Equal(scene.Team.TeamId, await db.TeamInvitations
             .Where(i => i.InviteeUserId == other.MemberId).Select(i => i.TeamId).SingleAsync());
@@ -205,7 +197,7 @@ public class TeamRosterTests(PostgresFixture postgres)
     {
         var scene = await ArrangeAsync(eventStatus, teamStatus, members);
 
-        var result = await TeamAsync(s => s.LeaveTeamAsync(scene.MemberId, scene.Team.TeamId));
+        var result = await TeamAsync(s => s.Teams.LeaveTeamAsync(scene.MemberId, scene.Team.TeamId));
 
         Assert.Equal(code, CodeOf(result));
         Assert.Equal((after, code == null ? members - 1 : members), await StoredAsync(scene.Team));
@@ -226,7 +218,7 @@ public class TeamRosterTests(PostgresFixture postgres)
         var scene = await ArrangeAsync(eventStatus, teamStatus, change: s =>
             s.Competition.Invite(s.Team, s.Competition.AddUser()));
 
-        var result = await TeamAsync(s => s.LeaveTeamAsync(scene.LeaderId, scene.Team.TeamId));
+        var result = await TeamAsync(s => s.Teams.LeaveTeamAsync(scene.LeaderId, scene.Team.TeamId));
 
         Assert.Equal(allowed, result.Outcome == ServiceOutcome.Ok);
         Assert.Equal(allowed ? (TeamStatus.Withdrawn, 0) : (teamStatus, 3), await StoredAsync(scene.Team));
@@ -244,7 +236,7 @@ public class TeamRosterTests(PostgresFixture postgres)
         var scene = await ArrangeAsync(teamStatus: TeamStatus.Pending);
 
         Task<ServiceResult> Leave(ApplicationDbContext db) =>
-            TeamAsync(db, s => s.LeaveTeamAsync(scene.MemberId, scene.Team.TeamId));
+            TeamAsync(db, s => s.Teams.LeaveTeamAsync(scene.MemberId, scene.Team.TeamId));
         Task<ServiceResult> Approve(ApplicationDbContext db) => Admin(db).ApproveTeamAsync(null, scene.Team.TeamId);
         var (first, second) = await SaveGate.OverlapAsync<ServiceResult>(
             postgres, leaveIsFirst ? Leave : Approve, leaveIsFirst ? Approve : Leave);
@@ -280,12 +272,12 @@ public class TeamRosterTests(PostgresFixture postgres)
     {
         var (scene, judgeId, requests) = await ArrangeKicksAsync(members, kicks: 1);
 
-        Assert.Equal(code, CodeOf(await TeamAsync(s => s.ApproveKickRequestAsync(judgeId, requests[0]))));
+        Assert.Equal(code, CodeOf(await TeamAsync(s => s.KickRequests.ApproveKickRequestAsync(judgeId, requests[0]))));
         Assert.Equal((TeamStatus.Approved, 3), await StoredAsync(scene.Team));
 
         // A team at the limit is told when it asks, not after a judge has looked at it.
         var another = scene.Team.Members.Last().UserId;
-        Assert.Equal("TeamTooSmall", CodeOf(await TeamAsync(s => s.CreateKickRequestAsync(
+        Assert.Equal("TeamTooSmall", CodeOf(await TeamAsync(s => s.KickRequests.CreateKickRequestAsync(
             scene.LeaderId, scene.Team.TeamId, another, new CreateKickRequestRequest { Reason = "x" }))));
     }
 
@@ -296,8 +288,8 @@ public class TeamRosterTests(PostgresFixture postgres)
 
         var (first, second) = await SaveGate.OverlapAsync(
             postgres,
-            db => TeamAsync(db, s => s.ApproveKickRequestAsync(judgeId, requests[0])),
-            db => TeamAsync(db, s => s.ApproveKickRequestAsync(judgeId, requests[1])));
+            db => TeamAsync(db, s => s.KickRequests.ApproveKickRequestAsync(judgeId, requests[0])),
+            db => TeamAsync(db, s => s.KickRequests.ApproveKickRequestAsync(judgeId, requests[1])));
 
         Assert.Equal((ServiceOutcome.Ok, "TeamTooSmall"), (first.Outcome, CodeOf(second)));
         Assert.Equal((TeamStatus.Approved, 3), await StoredAsync(scene.Team));
@@ -311,9 +303,9 @@ public class TeamRosterTests(PostgresFixture postgres)
         var (scene, judgeId, requests) = await ArrangeKicksAsync(members: 4, kicks: 1);
 
         Task<ServiceResult> Approve(ApplicationDbContext db) =>
-            TeamAsync(db, s => s.ApproveKickRequestAsync(judgeId, requests[0]));
+            TeamAsync(db, s => s.KickRequests.ApproveKickRequestAsync(judgeId, requests[0]));
         Task<ServiceResult> Reject(ApplicationDbContext db) =>
-            TeamAsync(db, s => s.RejectKickRequestAsync(judgeId, requests[0]));
+            TeamAsync(db, s => s.KickRequests.RejectKickRequestAsync(judgeId, requests[0]));
         var (first, second) = await SaveGate.OverlapAsync<ServiceResult>(
             postgres, approveIsFirst ? Approve : Reject, approveIsFirst ? Reject : Approve);
 
@@ -338,8 +330,8 @@ public class TeamRosterTests(PostgresFixture postgres)
                 .ExecuteUpdateAsync(e => e.SetProperty(x => x.Status, eventStatus));
         }
 
-        Assert.Equal(code, CodeOf(await TeamAsync(s => s.ApproveKickRequestAsync(judgeId, requests[0]))));
-        Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(s => s.RejectKickRequestAsync(judgeId, requests[0]))).Outcome);
+        Assert.Equal(code, CodeOf(await TeamAsync(s => s.KickRequests.ApproveKickRequestAsync(judgeId, requests[0]))));
+        Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(s => s.KickRequests.RejectKickRequestAsync(judgeId, requests[0]))).Outcome);
         Assert.Equal((teamStatus, 4), await StoredAsync(scene.Team));
     }
 
@@ -358,9 +350,9 @@ public class TeamRosterTests(PostgresFixture postgres)
                 await db.TeamMembers.Where(m => m.UserId == scene.MemberId).ExecuteDeleteAsync();
         }
 
-        Assert.Equal(code, CodeOf(await TeamAsync(s => s.ApproveKickRequestAsync(judgeId, requests[0]))));
+        Assert.Equal(code, CodeOf(await TeamAsync(s => s.KickRequests.ApproveKickRequestAsync(judgeId, requests[0]))));
         Assert.Equal((TeamStatus.Approved, leadsNow ? 5 : 4), await StoredAsync(scene.Team));
-        Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(s => s.RejectKickRequestAsync(judgeId, requests[0]))).Outcome);
+        Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(s => s.KickRequests.RejectKickRequestAsync(judgeId, requests[0]))).Outcome);
     }
 
     [Theory]
@@ -375,7 +367,7 @@ public class TeamRosterTests(PostgresFixture postgres)
             .ExecuteUpdateAsync(e => e.SetProperty(x => x.Status, EventStatus.Published));
         var leaving = askedToRemove ? scene.MemberId : scene.Team.Members.Last().UserId;
 
-        Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(s => s.LeaveTeamAsync(leaving, scene.Team.TeamId))).Outcome);
+        Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(s => s.Teams.LeaveTeamAsync(leaving, scene.Team.TeamId))).Outcome);
 
         var stored = await db.KickRequests.Where(k => k.TeamId == scene.Team.TeamId).ToDictionaryAsync(k => k.KickRequestId, k => k.Status);
         Assert.Equal(expected, string.Join(' ', requests.Select(id => stored[id])));
@@ -393,21 +385,21 @@ public class TeamRosterTests(PostgresFixture postgres)
             judgeId = s.Competition.AddJudge(s.Team.CurrentRoundId!.Value).Id;
         });
         var (teamId, target) = (scene.Team.TeamId, scene.MemberId);
-        async Task DoAsync(Func<TeamService, Task<ServiceResult>> act) =>
+        async Task DoAsync(Func<TeamServices, Task<ServiceResult>> act) =>
             Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(act)).Outcome);
 
-        await DoAsync(s => s.CreateKickRequestAsync(scene.LeaderId, teamId, target, new CreateKickRequestRequest { Reason = "x" }));
+        await DoAsync(s => s.KickRequests.CreateKickRequestAsync(scene.LeaderId, teamId, target, new CreateKickRequestRequest { Reason = "x" }));
         foreach (var leaving in scene.Team.Members.Where(m => m.UserId != scene.LeaderId && m.UserId != target))
-            await DoAsync(s => s.LeaveTeamAsync(leaving.UserId, teamId));
-        await DoAsync(s => s.TransferLeaderAsync(scene.LeaderId, teamId,
+            await DoAsync(s => s.Teams.LeaveTeamAsync(leaving.UserId, teamId));
+        await DoAsync(s => s.Teams.TransferLeaderAsync(scene.LeaderId, teamId,
             new TransferLeaderRequest { NewLeaderStudentCodeOrEmail = $"{target:N}@test.local" }));
         foreach (var user in joining)
-            await DoAsync(s => s.AddMemberAsync(target, teamId, new AddTeamMemberRequest { UserId = user.Id }));
+            await DoAsync(s => s.Joining.AddMemberAsync(target, teamId, new AddTeamMemberRequest { UserId = user.Id }));
         await using var db = postgres.CreateContext();
         Assert.Equal(ServiceOutcome.Ok, (await Admin(db).ApproveTeamAsync(null, teamId)).Outcome);
 
         var requestId = (await db.KickRequests.SingleAsync(k => k.TeamId == teamId)).KickRequestId;
-        Assert.Equal(ServiceOutcome.BadRequest, (await TeamAsync(s => s.ApproveKickRequestAsync(judgeId, requestId))).Outcome);
+        Assert.Equal(ServiceOutcome.BadRequest, (await TeamAsync(s => s.KickRequests.ApproveKickRequestAsync(judgeId, requestId))).Outcome);
 
         Assert.Equal((TeamStatus.Approved, 4), await StoredAsync(scene.Team));
         Assert.True(await db.TeamMembers.AnyAsync(m => m.TeamId == teamId && m.UserId == target));
@@ -421,7 +413,7 @@ public class TeamRosterTests(PostgresFixture postgres)
         await db.Teams.Where(t => t.TeamId == scene.Team.TeamId)
             .ExecuteUpdateAsync(t => t.SetProperty(x => x.Status, TeamStatus.Rejected));
 
-        Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(s => s.LeaveTeamAsync(scene.LeaderId, scene.Team.TeamId))).Outcome);
+        Assert.Equal(ServiceOutcome.Ok, (await TeamAsync(s => s.Teams.LeaveTeamAsync(scene.LeaderId, scene.Team.TeamId))).Outcome);
 
         Assert.Equal("Cancelled", (await db.KickRequests.FindAsync(requests[0]))!.Status);
     }
@@ -432,11 +424,11 @@ public class TeamRosterTests(PostgresFixture postgres)
         var (scene, _, requests) = await ArrangeKicksAsync(members: 4, kicks: 1);
 
         Assert.Equal(ServiceOutcome.Forbidden,
-            (await TeamAsync(s => s.ApproveKickRequestAsync(scene.LeaderId, requests[0]))).Outcome);
+            (await TeamAsync(s => s.KickRequests.ApproveKickRequestAsync(scene.LeaderId, requests[0]))).Outcome);
         Assert.Equal(ServiceOutcome.Forbidden,
-            (await TeamAsync(s => s.RejectKickRequestAsync(scene.LeaderId, requests[0]))).Outcome);
+            (await TeamAsync(s => s.KickRequests.RejectKickRequestAsync(scene.LeaderId, requests[0]))).Outcome);
         Assert.Equal(ServiceOutcome.NotFound,
-            (await TeamAsync(s => s.RejectKickRequestAsync(scene.LeaderId, Guid.NewGuid()))).Outcome);
+            (await TeamAsync(s => s.KickRequests.RejectKickRequestAsync(scene.LeaderId, Guid.NewGuid()))).Outcome);
         Assert.Equal((TeamStatus.Approved, 4), await StoredAsync(scene.Team));
     }
 
@@ -444,7 +436,7 @@ public class TeamRosterTests(PostgresFixture postgres)
     public async Task Asking_twice_at_once_to_remove_a_member_leaves_one_request()
     {
         var scene = await ArrangeAsync(EventStatus.Ongoing, members: 4);
-        Task<ServiceResult> Ask(ApplicationDbContext db) => TeamAsync(db, s => s.CreateKickRequestAsync(
+        Task<ServiceResult> Ask(ApplicationDbContext db) => TeamAsync(db, s => s.KickRequests.CreateKickRequestAsync(
             scene.LeaderId, scene.Team.TeamId, scene.MemberId, new CreateKickRequestRequest { Reason = "x" }));
 
         var (first, second) = await SaveGate.OverlapAsync(postgres, Ask, Ask);
@@ -512,7 +504,7 @@ public class TeamRosterTests(PostgresFixture postgres)
         Task<ServiceResult> InviteAsync(CreateInvitationRequest request)
         {
             request.TeamId = scene.Team.TeamId;
-            return TeamAsync(s => s.InviteMemberAsync(scene.LeaderId, request));
+            return TeamAsync(s => s.Joining.InviteMemberAsync(scene.LeaderId, request));
         }
 
         Assert.Equal(ServiceOutcome.Ok, (await InviteAsync(new() { InviteeUserId = byId.Id, Message = " Join us " })).Outcome);

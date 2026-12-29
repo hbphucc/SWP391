@@ -1,6 +1,4 @@
-using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using SEAL.NET.Data;
 using SEAL.NET.DTOs.Team;
@@ -32,24 +30,17 @@ public class TeamMembershipTests(PostgresFixture postgres)
         new(db, new FakeNotificationService(), NullLogger<MatchmakingService>.Instance);
 
     private static Task<ServiceResult> AddMemberAsync(ApplicationDbContext db, Team team, ApplicationUser user) =>
-        WithTeamServiceAsync(db, service => service.AddMemberAsync(
+        WithTeamServiceAsync(db, service => service.Joining.AddMemberAsync(
             team.LeaderId, team.TeamId, new AddTeamMemberRequest { UserId = user.Id }));
 
     private static Task<ServiceResult> CreateTeamAsync(
         ApplicationDbContext db, ApplicationUser leader, Category category, string name, Guid[] members) =>
-        WithTeamServiceAsync(db, service => service.CreateTeamAsync(
+        WithTeamServiceAsync(db, service => service.Teams.CreateTeamAsync(
             leader.Id, new CreateTeamRequest { TeamName = name, CategoryId = category.CategoryId, MemberIds = [.. members] }));
 
-    private static async Task<ServiceResult> WithTeamServiceAsync(
-        ApplicationDbContext db, Func<TeamService, Task<ServiceResult>> act)
-    {
-        var services = new ServiceCollection().AddLogging().AddSingleton(db);
-        services.AddIdentityCore<ApplicationUser>().AddEntityFrameworkStores<ApplicationDbContext>();
-        await using var provider = services.BuildServiceProvider();
-        return await act(new TeamService(
-            db, new FakeNotificationService(),
-            provider.GetRequiredService<UserManager<ApplicationUser>>(), NullLogger<TeamService>.Instance));
-    }
+    private static Task<ServiceResult> WithTeamServiceAsync(
+        ApplicationDbContext db, Func<TeamServices, Task<ServiceResult>> act) =>
+        TeamServices.RunAsync(db, new FakeNotificationService(), act);
 
     /// <summary>Runs one request with its own context.</summary>
     private async Task<ServiceOutcome> RunAsync(Func<ApplicationDbContext, Task<ServiceResult>> request)
@@ -363,10 +354,10 @@ public class TeamMembershipTests(PostgresFixture postgres)
     // ---- Asking to join ----
 
     private static Task<ServiceResult> AskAsync(ApplicationDbContext db, Team team, ApplicationUser user) =>
-        WithTeamServiceAsync(db, service => service.RequestToJoinTeamAsync(user.Id, team.TeamId));
+        WithTeamServiceAsync(db, service => service.Joining.RequestToJoinTeamAsync(user.Id, team.TeamId));
 
     private static Task<ServiceResult> InviteAsync(ApplicationDbContext db, Team team, ApplicationUser user) =>
-        WithTeamServiceAsync(db, service => service.InviteMemberAsync(
+        WithTeamServiceAsync(db, service => service.Joining.InviteMemberAsync(
             team.LeaderId, new CreateInvitationRequest { TeamId = team.TeamId, InviteeUserId = user.Id }));
 
     private async Task<List<TeamInvitation>> StoredInvitationsAsync(Team team)
@@ -441,7 +432,7 @@ public class TeamMembershipTests(PostgresFixture postgres)
             c.Add(new TeamMember { TeamId = team.TeamId, UserId = newLeader.Id, Role = "Member" });
             return (team, oldLeader, newLeader, applicant, c.AskToJoin(team, applicant), c.Invite(team, c.AddUser()));
         });
-        Assert.Equal(ServiceOutcome.Ok, await RunAsync(db => WithTeamServiceAsync(db, s => s.TransferLeaderAsync(
+        Assert.Equal(ServiceOutcome.Ok, await RunAsync(db => WithTeamServiceAsync(db, s => s.Teams.TransferLeaderAsync(
             oldLeader.Id, team.TeamId, new TransferLeaderRequest { NewLeaderStudentCodeOrEmail = newLeader.Email! }))));
 
         await using (var db = postgres.CreateContext())
@@ -552,14 +543,14 @@ public class TeamMembershipTests(PostgresFixture postgres)
 
         Assert.Equal(ServiceOutcome.Ok, await RunAsync(db => AddMemberAsync(db, team, user)));
         Assert.Equal(ServiceOutcome.Ok, await RunAsync(db =>
-            WithTeamServiceAsync(db, s => s.RemoveMemberAsync(team.LeaderId, team.TeamId, user.Id))));
+            WithTeamServiceAsync(db, s => s.Teams.RemoveMemberAsync(team.LeaderId, team.TeamId, user.Id))));
 
         Assert.Equal(ServiceOutcome.BadRequest, await RunAsync(db => AcceptAsync(db, invitation)));
         Assert.Equal(1, await CountMembersAsync(team));
     }
 
     private static Task<ServiceResult> RenameAsync(ApplicationDbContext db, Team team, string name) =>
-        WithTeamServiceAsync(db, s => s.UpdateTeamAsync(team.LeaderId, team.TeamId, new UpdateTeamRequest { TeamName = name }));
+        WithTeamServiceAsync(db, s => s.Teams.UpdateTeamAsync(team.LeaderId, team.TeamId, new UpdateTeamRequest { TeamName = name }));
 
     [Theory]
     [InlineData("ĐỘI SAO", false)]
@@ -659,7 +650,7 @@ public class TeamMembershipTests(PostgresFixture postgres)
         {
             "cancel" => Matchmaking(db).CancelInvitationAsync(other.LeaderId, invitation.Id),
             "reject" => Matchmaking(db).RejectInvitationAsync(user.Id, invitation.Id),
-            _ => WithTeamServiceAsync(db, s => s.LeaveTeamAsync(other.LeaderId, other.TeamId))
+            _ => WithTeamServiceAsync(db, s => s.Teams.LeaveTeamAsync(other.LeaderId, other.TeamId))
         };
 
         var outcomes = await OverlapAsync(joiningIsFirst ? Join : Close, joiningIsFirst ? Close : Join);

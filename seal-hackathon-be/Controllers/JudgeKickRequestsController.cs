@@ -11,11 +11,11 @@ namespace SEAL.NET.Controllers
     [Authorize(Roles = "Admin,Judge")]
     public class JudgeKickRequestsController : ControllerBase
     {
-        private readonly ITeamService _teamService;
+        private readonly IKickRequestService _kickRequests;
 
-        public JudgeKickRequestsController(ITeamService teamService)
+        public JudgeKickRequestsController(IKickRequestService kickRequests)
         {
-            _teamService = teamService;
+            _kickRequests = kickRequests;
         }
 
         private Guid GetCurrentUserId()
@@ -26,14 +26,14 @@ namespace SEAL.NET.Controllers
 
         [HttpGet]
         public async Task<IActionResult> GetPendingKickRequests()
-            => this.ToActionResult(await _teamService.GetPendingKickRequestsForJudgeAsync(GetCurrentUserId()));
+            => this.ToActionResult(await _kickRequests.GetPendingKickRequestsForJudgeAsync(GetCurrentUserId()));
 
         [HttpPost("{kickRequestId}/approve")]
         public async Task<IActionResult> ApproveKickRequest(Guid kickRequestId)
-            => this.ToActionResult(await _teamService.ApproveKickRequestAsync(GetCurrentUserId(), kickRequestId));
+            => this.ToActionResult(await _kickRequests.ApproveKickRequestAsync(GetCurrentUserId(), kickRequestId));
 
         [HttpPost("{kickRequestId}/reject")]
         public async Task<IActionResult> RejectKickRequest(Guid kickRequestId)
-            => this.ToActionResult(await _teamService.RejectKickRequestAsync(GetCurrentUserId(), kickRequestId));
+            => this.ToActionResult(await _kickRequests.RejectKickRequestAsync(GetCurrentUserId(), kickRequestId));
     }
 }

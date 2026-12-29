@@ -1,7 +1,6 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using SEAL.NET.Data;
 using SEAL.NET.DTOs.Team;
@@ -124,12 +123,7 @@ public class MatchmakingTests(PostgresFixture postgres)
         async Task<string> SearchAsync(string query)
         {
             await using var db = postgres.CreateContext();
-            var services = new ServiceCollection().AddLogging().AddSingleton(db);
-            services.AddIdentityCore<ApplicationUser>().AddEntityFrameworkStores<ApplicationDbContext>();
-            await using var provider = services.BuildServiceProvider();
-            var service = new TeamService(
-                db, new FakeNotificationService(),
-                provider.GetRequiredService<UserManager<ApplicationUser>>(), NullLogger<TeamService>.Instance);
+            var service = new TeamQueryService(db);
             return JsonSerializer.Serialize(
                 (await service.SearchMembersAsync(searcher.Id, query, category.CategoryId)).Body);
         }

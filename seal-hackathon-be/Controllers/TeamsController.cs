@@ -13,10 +13,20 @@ namespace SEAL.NET.Controllers
     public class TeamsController : ControllerBase
     {
         private readonly ITeamService _teamService;
+        private readonly ITeamQueryService _teamQueries;
+        private readonly ITeamJoiningService _teamJoining;
+        private readonly IKickRequestService _kickRequests;
 
-        public TeamsController(ITeamService teamService)
+        public TeamsController(
+            ITeamService teamService,
+            ITeamQueryService teamQueries,
+            ITeamJoiningService teamJoining,
+            IKickRequestService kickRequests)
         {
             _teamService = teamService;
+            _teamQueries = teamQueries;
+            _teamJoining = teamJoining;
+            _kickRequests = kickRequests;
         }
 
         private Guid GetCurrentUserId()
@@ -36,29 +46,29 @@ namespace SEAL.NET.Controllers
         /// <summary>One team per event. Everything else about a team names it by id.</summary>
         [HttpGet("mine")]
         public async Task<IActionResult> GetMyTeams()
-            => this.ToActionResult(await _teamService.GetMyTeamsAsync(GetCurrentUserId()));
+            => this.ToActionResult(await _teamQueries.GetMyTeamsAsync(GetCurrentUserId()));
 
         [HttpGet("mentoring")]
         [Authorize(Roles = "Mentor")]
         public async Task<IActionResult> GetMentoringTeams()
-            => this.ToActionResult(await _teamService.GetMentoringTeamsAsync(GetCurrentUserId()));
+            => this.ToActionResult(await _teamQueries.GetMentoringTeamsAsync(GetCurrentUserId()));
 
         [HttpGet("judging")]
         [Authorize(Roles = "Judge")]
         public async Task<IActionResult> GetJudgingTeams()
-            => this.ToActionResult(await _teamService.GetJudgingTeamsAsync(GetCurrentUserId()));
+            => this.ToActionResult(await _teamQueries.GetJudgingTeamsAsync(GetCurrentUserId()));
 
         [HttpPost("{teamId:guid}/invitations")]
         [Authorize(Roles = "Member,TeamLeader")]
         public async Task<IActionResult> InviteMember(Guid teamId, [FromBody] AddTeamMemberByStudentCodeRequest request)
-            => this.ToActionResult(await _teamService.InviteMemberAsync(
+            => this.ToActionResult(await _teamJoining.InviteMemberAsync(
                 GetCurrentUserId(),
                 new CreateInvitationRequest { TeamId = teamId, StudentCodeOrEmail = request.StudentCodeOrEmail }));
 
         [HttpPost("{teamId:guid}/members/{userId:guid}/kick-request")]
         [Authorize(Roles = "Member,TeamLeader")]
         public async Task<IActionResult> CreateKickRequest(Guid teamId, Guid userId, [FromBody] CreateKickRequestRequest request)
-            => this.ToActionResult(await _teamService.CreateKickRequestAsync(GetCurrentUserId(), teamId, userId, request));
+            => this.ToActionResult(await _kickRequests.CreateKickRequestAsync(GetCurrentUserId(), teamId, userId, request));
 
         [HttpPost("{teamId:guid}/leave")]
         [Authorize(Roles = "Member,TeamLeader")]
@@ -78,7 +88,7 @@ namespace SEAL.NET.Controllers
         [HttpPost("{teamId}/members")]
         [Authorize(Roles = "Member,TeamLeader")]
         public async Task<IActionResult> AddMember(Guid teamId, [FromBody] AddTeamMemberRequest request)
-            => this.ToActionResult(await _teamService.AddMemberAsync(GetCurrentUserId(), teamId, request));
+            => this.ToActionResult(await _teamJoining.AddMemberAsync(GetCurrentUserId(), teamId, request));
 
         [HttpDelete("{teamId}/members/{userId}")]
         [Authorize(Roles = "Member,TeamLeader")]
@@ -92,7 +102,7 @@ namespace SEAL.NET.Controllers
 
         [HttpGet("{id}")]
         public async Task<IActionResult> GetTeamById(Guid id)
-            => this.ToActionResult(await _teamService.GetTeamByIdAsync(GetCurrentUserId(), id, IsPrivileged()));
+            => this.ToActionResult(await _teamQueries.GetTeamByIdAsync(GetCurrentUserId(), id, IsPrivileged()));
 
         // The team-picks-its-own-mentor endpoints lived here. Allocation moved to
         // POST /api/admin/mentors/assignments/round and .../assignments, which an
@@ -101,16 +111,16 @@ namespace SEAL.NET.Controllers
         [HttpGet("recruiting")]
         [Authorize(Roles = "Member,TeamLeader")]
         public async Task<IActionResult> GetRecruitingTeams()
-            => this.ToActionResult(await _teamService.GetRecruitingTeamsAsync(GetCurrentUserId()));
+            => this.ToActionResult(await _teamQueries.GetRecruitingTeamsAsync(GetCurrentUserId()));
 
         [HttpPost("{teamId}/join-request")]
         [Authorize(Roles = "Member,TeamLeader")]
         public async Task<IActionResult> RequestToJoinTeam(Guid teamId)
-            => this.ToActionResult(await _teamService.RequestToJoinTeamAsync(GetCurrentUserId(), teamId));
+            => this.ToActionResult(await _teamJoining.RequestToJoinTeamAsync(GetCurrentUserId(), teamId));
 
         [HttpGet("members/search")]
         [Authorize(Roles = "Member,TeamLeader")]
         public async Task<IActionResult> SearchMembers([FromQuery] string query, [FromQuery] Guid categoryId)
-            => this.ToActionResult(await _teamService.SearchMembersAsync(GetCurrentUserId(), query, categoryId));
+            => this.ToActionResult(await _teamQueries.SearchMembersAsync(GetCurrentUserId(), query, categoryId));
     }
 }

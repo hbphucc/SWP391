@@ -73,9 +73,7 @@ public class ListTests(PostgresFixture postgres)
         leader.FullName = "The leader";
         await competition.SaveAsync();
 
-        var result = await new TeamService(
-                db, new FakeNotificationService(), null!, NullLogger<TeamService>.Instance)
-            .GetRecruitingTeamsAsync(student.Id);
+        var result = await new TeamQueryService(db).GetRecruitingTeamsAsync(student.Id);
 
         // Other tests leave teams of their own in the same database.
         var teams = ((List<RecruitingTeamDto>)result.Body!)
