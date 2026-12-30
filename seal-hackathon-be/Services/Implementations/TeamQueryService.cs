@@ -74,6 +74,7 @@ namespace SEAL.NET.Services.Implementations
                         .FirstOrDefault()?.Judge
                     : null;
                 var promptId = SeesTask(team) ? team.CurrentRound?.PromptDocumentId : null;
+                var promptName = promptId == null ? null : promptNames.GetValueOrDefault(promptId.Value);
 
                 return new
                 {
@@ -118,8 +119,8 @@ namespace SEAL.NET.Services.Implementations
                     },
                     judge = judge == null ? null : new { id = judge.Id, fullName = judge.FullName, email = judge.Email },
                     eventStatus = team.Category.Event.Status.ToString(),
-                    promptDocumentId = promptId,
-                    promptFileName = promptId == null ? null : promptNames.GetValueOrDefault(promptId.Value),
+                    promptDocumentId = TaskAccess.IsOpenTo(team) ? promptId : null,
+                    promptFileName = promptName,
                     finalRank = team.FinalRank,
                     finalPrize = team.FinalPrize
                 };
@@ -232,7 +233,9 @@ namespace SEAL.NET.Services.Implementations
                     email = assignedJudge.Email
                 },
                 eventStatus = team.Category?.Event?.Status.ToString(),
-                promptDocumentId = SeesTask(team) ? team.CurrentRound?.PromptDocumentId : null,
+                promptDocumentId = TaskAccess.IsOpenTo(team) || (isPrivileged && SeesTask(team))
+                    ? team.CurrentRound?.PromptDocumentId
+                    : null,
                 promptFileName = SeesTask(team) ? team.CurrentRound?.PromptDocument?.FileName : null,
                 finalRank = team.FinalRank,
                 finalPrize = team.FinalPrize
@@ -386,7 +389,10 @@ namespace SEAL.NET.Services.Implementations
         private static bool ShowsStaff(Team team) =>
             team.Status is not (TeamStatus.Rejected or TeamStatus.Eliminated or TeamStatus.Withdrawn);
 
-        /// <summary>Only teams that were let in get the round's task.</summary>
+        /// <summary>
+        /// Only teams that were let in are told of the round's task. They see its name at once,
+        /// and get the file itself when <see cref="TaskAccess"/> opens it.
+        /// </summary>
         private static bool SeesTask(Team team) =>
             team.Status is TeamStatus.Approved or TeamStatus.Active or TeamStatus.Champion;
     }

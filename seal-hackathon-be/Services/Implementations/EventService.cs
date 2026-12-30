@@ -79,14 +79,14 @@ namespace SEAL.NET.Services.Implementations
         public Task<List<EventResponseDto>> GetAllEventsAsync(bool includeNonPublic) =>
             _context.Events.VisibleTo(includeNonPublic)
                 .OrderByDescending(e => e.CreatedAt)
-                .Select(ToDto)
+                .Select(ToDto(includeNonPublic))
                 .AsSplitQuery()
                 .ToListAsync();
 
         public Task<EventResponseDto?> GetEventByIdAsync(Guid id, bool includeNonPublic) =>
             _context.Events.VisibleTo(includeNonPublic)
                 .Where(e => e.EventId == id)
-                .Select(ToDto)
+                .Select(ToDto(includeNonPublic))
                 .AsSplitQuery()
                 .FirstOrDefaultAsync();
 
@@ -449,7 +449,7 @@ namespace SEAL.NET.Services.Implementations
         /// The database does the counting. Every visitor opens this list, and loading all
         /// teams and submissions of all events to count them made it slower with each event.
         /// </summary>
-        private static readonly Expression<Func<Event, EventResponseDto>> ToDto = e => new EventResponseDto
+        private static Expression<Func<Event, EventResponseDto>> ToDto(bool includePrompts) => e => new EventResponseDto
         {
             EventId = e.EventId,
             EventName = e.EventName,
@@ -482,8 +482,8 @@ namespace SEAL.NET.Services.Implementations
                     PassThreshold = r.PassThreshold,
                     IsCalibration = r.IsCalibration,
                     IsCompleted = r.IsCompleted,
-                    PromptDocumentId = r.PromptDocumentId,
-                    PromptFileName = r.PromptDocument == null ? null : r.PromptDocument.FileName
+                    PromptDocumentId = includePrompts ? r.PromptDocumentId : null,
+                    PromptFileName = !includePrompts || r.PromptDocument == null ? null : r.PromptDocument.FileName
                 }).ToList()
         };
     }

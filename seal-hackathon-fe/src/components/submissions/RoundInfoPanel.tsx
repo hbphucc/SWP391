@@ -80,7 +80,7 @@ export default function RoundInfoPanel({
         </div>
       )}
 
-      {isApproved && promptFileName && (
+      {isApproved && promptFileName && (promptDocumentId || eventStatus === "Published") && (
         <div
           style={{
             background: "var(--color-surface-2)",
@@ -106,7 +106,7 @@ export default function RoundInfoPanel({
             </div>
           </div>
           <div>
-            {eventStatus === "Ongoing" ? (
+            {promptDocumentId ? (
               <button
                 type="button"
                 className="btn btn-primary"
