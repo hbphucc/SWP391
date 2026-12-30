@@ -42,6 +42,8 @@ namespace SEAL.NET.Services.Implementations
 
         private const string SentMessage =
             "If this email has an account, a code was sent to it. You can get a new one after a minute, up to five an hour.";
+        private const string NotSentMessage =
+            "The email could not be sent, and any earlier code no longer works. Please ask for a new code.";
         private const string RefusedMessage =
             "The code is wrong or no longer valid. After five wrong tries you need a new one.";
 
@@ -64,7 +66,7 @@ namespace SEAL.NET.Services.Implementations
             {
                 logger.LogError(ex, "The password reset code could not be sent.");
                 await WithAccountLockedAsync(user.Id, () => WithdrawCodeAsync(user, code));
-                return ServiceResult.ServerError("Could not send the email. Please try again later.");
+                return ServiceResult.ServerError(NotSentMessage);
             }
 
             return saved;
