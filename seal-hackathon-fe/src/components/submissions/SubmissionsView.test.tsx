@@ -18,13 +18,14 @@ const submission = (round: string) => ({
   round: { roundId: round, roundName: `Round ${round}` },
 });
 
-/** Opens the page. What the backend then answers can be changed through `now`. */
-function openPage(first: TeamDto, submissions: unknown[] = []) {
-  const now = { team: first };
+/** Opens the page. What the backend then answers can be changed through `now.teams`. */
+function openPage(first: TeamDto, submissions: unknown[] = [], others: TeamDto[] = []) {
+  const now = { teams: [first, ...others] };
   const api = fakeApi({
     "GET /Auth/me": { body: { id: "me", fullName: "Me", email: "me@example.com", roles: ["TeamLeader"] } },
-    "GET /teams/mine": () => ({ body: [now.team] }),
+    "GET /teams/mine": () => ({ body: now.teams }),
     "GET /submissions/team/t": { body: submissions },
+    "GET /submissions/team/later": { body: [] },
     "POST /submissions": {},
   });
   renderPage(<SubmissionsView />);
@@ -45,7 +46,7 @@ test("a team waiting on the page gets the task and the form when the event start
   expect(await screen.findByRole("button", { name: "Locked" })).toBeDisabled();
   expect(await repository()).toBeDisabled();
 
-  now.team = team({ promptFileName: "task.pdf", promptDocumentId: "1" });
+  now.teams = [team({ promptFileName: "task.pdf", promptDocumentId: "1" })];
   await wait(6000);
 
   expect(screen.getByRole("button", { name: "Download Prompt" })).toBeEnabled();
@@ -62,7 +63,7 @@ test.each([
   await user.click(screen.getByRole("checkbox"));
   expect(screen.getByRole("checkbox")).toBeChecked();
 
-  now.team = team({ currentRound: { roundId: "B", roundName: "Round B" } });
+  now.teams = [team({ currentRound: { roundId: "B", roundName: "Round B" } })];
   await wait(6000);
 
   await waitFor(async () => expect(await repository()).toHaveValue(expected));
@@ -88,4 +89,38 @@ test.each(["Completed", "Cancelled"])("a %s event is not asked about again", asy
   await repository();
   await wait(30_000);
   expect(api.sent("GET /teams/mine")).toHaveLength(1);
+});
+
+test("another event starting does not take the page, or what is typed, away from the team shown", async () => {
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  const later = { teamId: "later", teamName: "Later" };
+  const { now } = openPage(team(), [], [team({ ...later, eventStatus: "Published" })]);
+  const selector = await screen.findByLabelText("Event and team");
+  await user.type(await repository(), "https://github.com/team/draft");
+
+  now.teams = [team(later), team()]; // the backend puts the event that started last first
+  await wait(6000);
+
+  expect(selector).toHaveValue("t");
+  expect(await repository()).toHaveValue("https://github.com/team/draft");
+
+  await user.selectOptions(selector, "later");
+  expect(selector).toHaveValue("later");
+  await waitFor(async () => expect(await repository()).toHaveValue(""));
+
+  now.teams = [team()]; // the chosen team is gone
+  await wait(6000);
+  expect(screen.queryByText("You are not in a team")).not.toBeInTheDocument();
+  await waitFor(async () => expect(await repository()).toBeEnabled());
+});
+
+test("when the team shown is gone, the page moves to one that is left", async () => {
+  const later = team({ teamId: "later", teamName: "Later", currentRound: { roundId: "L", roundName: "Round L" } });
+  const { now } = openPage(team(), [], [later]);
+  expect(await screen.findByText("Round A")).toBeInTheDocument();
+
+  now.teams = [later];
+  await wait(6000);
+
+  expect(await screen.findByText("Round L")).toBeInTheDocument();
 });
