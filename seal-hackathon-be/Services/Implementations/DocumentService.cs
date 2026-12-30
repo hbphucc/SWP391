@@ -119,15 +119,11 @@ namespace SEAL.NET.Services.Implementations
                         .Select(m => m.DocumentId!.Value)
                         .ToListAsync();
 
-                    var myEventIds = await _context.Teams
-                        .Where(t => myTeamIds.Contains(t.TeamId) && t.Category != null)
-                        .Select(t => t.Category!.EventId)
-                        .Distinct()
-                        .ToListAsync();
-
-                    var promptDocIds = await _context.Rounds
-                        .Where(r => r.PromptDocumentId != null && myEventIds.Contains(r.EventId))
-                        .Select(r => r.PromptDocumentId!.Value)
+                    var promptDocIds = await _context.Teams
+                        .Where(t => myTeamIds.Contains(t.TeamId))
+                        .Where(TaskAccess.IsOpenToTeam)
+                        .Where(t => t.CurrentRound!.PromptDocumentId != null)
+                        .Select(t => t.CurrentRound!.PromptDocumentId!.Value)
                         .Distinct()
                         .ToListAsync();
 
@@ -228,8 +224,8 @@ namespace SEAL.NET.Services.Implementations
 
         public async Task<DocumentDownload?> GetDownloadAsync(Guid id, Guid? currentUserId, IList<string> roles)
         {
-            var isPrompt = await _context.Rounds.AnyAsync(r => r.PromptDocumentId == id);
-            if (isPrompt)
+            var isStaff = roles.Contains("Admin") || roles.Contains("Judge") || roles.Contains("Mentor");
+            if (isStaff && await _context.Rounds.AnyAsync(r => r.PromptDocumentId == id))
             {
                 var promptDoc = await _context.Documents.AsNoTracking().FirstOrDefaultAsync(d => d.DocumentId == id);
                 if (promptDoc != null)

@@ -45,6 +45,18 @@ Refusals carry `EventNotStarted`, `EventEnded` or `EventCancelled`.
 - Scored rounds close in order. One cannot close while an earlier scored round is open or a competing team is still in an earlier round (`EarlierRoundOpen`).
 - A scored round closes only after its submission deadline (`SubmissionsOpen`), because teams without a project are eliminated. To close it sooner, move the deadline first. A practice round can end at any time.
 
+## Round task
+
+The file with a round's task opens to all teams at the same moment, when an admin starts the event. The event's name and description are public from the day it is published.
+
+| Who | Before the start | Once the event runs |
+|---|---|---|
+| Admins, judges and mentors | Yes | Yes |
+| An approved team | Only the file's name | The task of its current round |
+| Everyone else, and teams that are pending or out | No | No |
+
+A team keeps its last task after the event is completed. When an event is cancelled, the file closes again.
+
 ## Submission and score
 
 - A team has one submission per round. The leader can change it until the deadline.

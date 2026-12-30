@@ -49,8 +49,8 @@ namespace SEAL.NET.Services.Implementations
                     r.PassThreshold,
                     r.IsCompleted,
                     r.IsCalibration,
-                    r.PromptDocumentId,
-                    PromptFileName = r.PromptDocument != null ? r.PromptDocument.FileName : null,
+                    PromptDocumentId = includeNonPublic ? r.PromptDocumentId : null,
+                    PromptFileName = includeNonPublic && r.PromptDocument != null ? r.PromptDocument.FileName : null,
                     criteria = r.CriteriaList.Select(c => new
                     {
                         c.CriteriaId,
@@ -84,8 +84,8 @@ namespace SEAL.NET.Services.Implementations
                     r.PassThreshold,
                     r.IsCompleted,
                     r.IsCalibration,
-                    r.PromptDocumentId,
-                    PromptFileName = r.PromptDocument != null ? r.PromptDocument.FileName : null
+                    PromptDocumentId = includeNonPublic ? r.PromptDocumentId : null,
+                    PromptFileName = includeNonPublic && r.PromptDocument != null ? r.PromptDocument.FileName : null
                 })
                 .FirstOrDefaultAsync();
 
