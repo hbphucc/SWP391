@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type UseQueryOptions } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/api";
 import type { TeamDto } from "./teamTypes";
 
@@ -25,7 +25,7 @@ export function selectTeam(teamId: string) {
  * The user's teams, one per event, and the one they work with now. The backend puts
  * running events first, so without a choice that is the team they most likely need.
  */
-export function useMyTeams(options: { enabled?: boolean; refetchInterval?: number } = {}) {
+export function useMyTeams(options: Pick<UseQueryOptions<TeamDto[]>, "enabled" | "refetchInterval"> = {}) {
   const query = useQuery({
     queryKey: ["my-teams"],
     queryFn: () => apiRequest<TeamDto[]>("/teams/mine"),
