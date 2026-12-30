@@ -21,7 +21,7 @@ namespace SEAL.NET.Controllers
         [HttpGet]
         [AllowAnonymous]
         public async Task<IActionResult> GetCriteria(Guid roundId)
-            => this.ToActionResult(await _criteriaService.GetCriteriaAsync(roundId));
+            => this.ToActionResult(await _criteriaService.GetCriteriaAsync(roundId, User.SeesNonPublicEvents()));
 
         [HttpPost]
         public async Task<IActionResult> CreateCriteria(Guid roundId, [FromBody] CreateCriteriaRequest request)

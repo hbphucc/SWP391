@@ -21,12 +21,12 @@ namespace SEAL.NET.Controllers
         [HttpGet]
         [AllowAnonymous]
         public async Task<IActionResult> GetRounds(Guid eventId)
-            => this.ToActionResult(await _roundService.GetRoundsAsync(eventId));
+            => this.ToActionResult(await _roundService.GetRoundsAsync(eventId, User.SeesNonPublicEvents()));
 
         [HttpGet("{roundId}")]
         [AllowAnonymous]
         public async Task<IActionResult> GetRoundById(Guid eventId, Guid roundId)
-            => this.ToActionResult(await _roundService.GetRoundByIdAsync(eventId, roundId));
+            => this.ToActionResult(await _roundService.GetRoundByIdAsync(eventId, roundId, User.SeesNonPublicEvents()));
 
         [HttpPost]
         public async Task<IActionResult> CreateRound(Guid eventId, [FromBody] CreateRoundRequest request)

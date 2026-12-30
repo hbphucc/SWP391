@@ -37,7 +37,7 @@ public class RankingTests(PostgresFixture postgres)
         competition.AddScore(submission, second, pitch, 2);  // 2/5  * 40 = 16
         await competition.SaveAsync();
 
-        var row = Assert.Single(Rows(await new RankingService(db).GetRoundRankingAsync(round.RoundId)));
+        var row = Assert.Single(Rows(await new RankingService(db).GetRoundRankingAsync(round.RoundId, includeNonPublic: false)));
 
         Assert.Equal(73m, row.totalScore); // (70 + 76) / 2
         Assert.Equal(40m, row.passThreshold); // 40% of the total weight by default
@@ -63,9 +63,9 @@ public class RankingTests(PostgresFixture postgres)
 
         foreach (var (ranking, submittedAt) in new[]
         {
-            (await rankings.GetEventOverallRankingAsync(eventId), "submittedAt"),
-            (await rankings.GetCategoryEventOverallRankingAsync(competition.Category.CategoryId, eventId), "submittedAt"),
-            (await rankings.GetEventReportAsync(eventId), "lastSubmittedAt")
+            (await rankings.GetEventOverallRankingAsync(eventId, includeNonPublic: false), "submittedAt"),
+            (await rankings.GetCategoryEventOverallRankingAsync(competition.Category.CategoryId, eventId, includeNonPublic: false), "submittedAt"),
+            (await rankings.GetEventReportAsync(eventId, includeNonPublic: false), "lastSubmittedAt")
         })
         {
             var rows = JsonSerializer.SerializeToElement(ranking).EnumerateArray().ToList();
@@ -117,7 +117,7 @@ public class RankingTests(PostgresFixture postgres)
         var winner = Scored("winner", 9, minutesBeforeDeadline: 1);
         await competition.SaveAsync();
 
-        var rows = Rows(await new RankingService(db).GetRoundRankingAsync(round.RoundId));
+        var rows = Rows(await new RankingService(db).GetRoundRankingAsync(round.RoundId, includeNonPublic: false));
 
         Assert.Equal(
             [winner.TeamId, tiedEarly.TeamId, tiedLate.TeamId, lowest.TeamId],
@@ -148,10 +148,10 @@ public class RankingTests(PostgresFixture postgres)
         await competition.SaveAsync();
         var rankings = new RankingService(db);
 
-        var row = Assert.Single(Rows(await rankings.GetCategoryRoundRankingAsync(competition.Category.CategoryId, round.RoundId)));
+        var row = Assert.Single(Rows(await rankings.GetCategoryRoundRankingAsync(competition.Category.CategoryId, round.RoundId, includeNonPublic: false)));
 
         Assert.Equal((team.TeamId, 60m), (row.teamId, row.totalScore));
-        Assert.Equal([team.TeamId, elsewhere.TeamId], Rows(await rankings.GetRoundRankingAsync(round.RoundId)).Select(r => r.teamId));
+        Assert.Equal([team.TeamId, elsewhere.TeamId], Rows(await rankings.GetRoundRankingAsync(round.RoundId, includeNonPublic: false)).Select(r => r.teamId));
     }
 
     /// <summary>Does something just before the marks are read, when the teams already have been.</summary>
@@ -186,7 +186,7 @@ public class RankingTests(PostgresFixture postgres)
         });
         await using var db = postgres.CreateContext(deletion);
 
-        Assert.Empty(Rows(await new RankingService(db).GetRoundRankingAsync(round.RoundId)));
+        Assert.Empty(Rows(await new RankingService(db).GetRoundRankingAsync(round.RoundId, includeNonPublic: false)));
         Assert.True(deletion.Happened);
     }
 
@@ -204,8 +204,8 @@ public class RankingTests(PostgresFixture postgres)
         await competition.SaveAsync();
         var rankings = new RankingService(db);
 
-        Assert.Equal(60m, Assert.Single(Rows(await rankings.GetRoundRankingAsync(qualifier.RoundId))).totalScore);
-        Assert.Equal(80m, Assert.Single(Rows(await rankings.GetRoundRankingAsync(final.RoundId))).totalScore);
+        Assert.Equal(60m, Assert.Single(Rows(await rankings.GetRoundRankingAsync(qualifier.RoundId, includeNonPublic: false))).totalScore);
+        Assert.Equal(80m, Assert.Single(Rows(await rankings.GetRoundRankingAsync(final.RoundId, includeNonPublic: false))).totalScore);
     }
 
     [Fact]
@@ -227,7 +227,7 @@ public class RankingTests(PostgresFixture postgres)
         await competition.SaveAsync();
 
         var row = Assert.Single(Rows(
-            await new RankingService(db).GetEventOverallRankingAsync(competition.Event.EventId)));
+            await new RankingService(db).GetEventOverallRankingAsync(competition.Event.EventId, includeNonPublic: false)));
 
         Assert.Equal(40m, row.totalScore); // (80 + 0) / 2
     }
@@ -247,8 +247,8 @@ public class RankingTests(PostgresFixture postgres)
         var rankings = new RankingService(db);
         var eventId = competition.Event.EventId;
 
-        var overall = JsonSerializer.SerializeToElement(await rankings.GetEventOverallRankingAsync(eventId))[0];
-        var report = JsonSerializer.SerializeToElement(await rankings.GetEventReportAsync(eventId))[0];
+        var overall = JsonSerializer.SerializeToElement(await rankings.GetEventOverallRankingAsync(eventId, includeNonPublic: false))[0];
+        var report = JsonSerializer.SerializeToElement(await rankings.GetEventReportAsync(eventId, includeNonPublic: false))[0];
 
         foreach (var row in new[] { overall, report })
             Assert.Equal((1, 2), (row.GetProperty("submittedRounds").GetInt32(), row.GetProperty("totalRounds").GetInt32()));
@@ -266,9 +266,9 @@ public class RankingTests(PostgresFixture postgres)
         await db.SaveChangesAsync();
         var rankings = new RankingService(db);
 
-        Assert.Empty(Rows(await rankings.GetCategoryEventOverallRankingAsync(other.Category.CategoryId, asked.Event.EventId)));
+        Assert.Empty(Rows(await rankings.GetCategoryEventOverallRankingAsync(other.Category.CategoryId, asked.Event.EventId, includeNonPublic: false)));
         Assert.Equal(team.TeamId, Assert.Single(
-            Rows(await rankings.GetCategoryEventOverallRankingAsync(other.Category.CategoryId, other.Event.EventId))).teamId);
+            Rows(await rankings.GetCategoryEventOverallRankingAsync(other.Category.CategoryId, other.Event.EventId, includeNonPublic: false))).teamId);
     }
 
     [Fact]
@@ -284,11 +284,11 @@ public class RankingTests(PostgresFixture postgres)
         await competition.SaveAsync();
         var service = new RankingService(db);
 
-        Assert.Equal(60m, Assert.Single(Rows(await service.GetRoundRankingAsync(round.RoundId))).totalScore);
+        Assert.Equal(60m, Assert.Single(Rows(await service.GetRoundRankingAsync(round.RoundId, includeNonPublic: false))).totalScore);
         Assert.Equal(60m, Assert.Single(Rows(
-            await service.GetCategoryRoundRankingAsync(competition.Category.CategoryId, round.RoundId))).totalScore);
+            await service.GetCategoryRoundRankingAsync(competition.Category.CategoryId, round.RoundId, includeNonPublic: false))).totalScore);
         Assert.Equal(60m, Assert.Single(Rows(
-            await service.GetEventOverallRankingAsync(competition.Event.EventId))).totalScore);
+            await service.GetEventOverallRankingAsync(competition.Event.EventId, includeNonPublic: false))).totalScore);
     }
 
     [Fact]

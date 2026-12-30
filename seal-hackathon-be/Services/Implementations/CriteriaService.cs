@@ -19,9 +19,10 @@ namespace SEAL.NET.Services.Implementations
             _logger = logger;
         }
 
-        public async Task<ServiceResult> GetCriteriaAsync(Guid roundId)
+        public async Task<ServiceResult> GetCriteriaAsync(Guid roundId, bool includeNonPublic)
         {
-            var roundExists = await _context.Rounds.AnyAsync(r => r.RoundId == roundId);
+            var roundExists = await _context.Events.VisibleTo(includeNonPublic)
+                .AnyAsync(e => e.Rounds.Any(r => r.RoundId == roundId));
             if (!roundExists)
                 return ServiceResult.NotFound("Round not found.");
 

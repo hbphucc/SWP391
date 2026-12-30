@@ -7,10 +7,10 @@ namespace SEAL.NET.Services.Interfaces
     /// </summary>
     public interface IRankingService
     {
-        Task<object> GetRoundRankingAsync(Guid roundId);
-        Task<object> GetCategoryRoundRankingAsync(Guid categoryId, Guid roundId);
-        Task<object> GetEventOverallRankingAsync(Guid eventId);
-        Task<object> GetCategoryEventOverallRankingAsync(Guid categoryId, Guid eventId);
-        Task<object> GetEventReportAsync(Guid eventId);
+        Task<object> GetRoundRankingAsync(Guid roundId, bool includeNonPublic);
+        Task<object> GetCategoryRoundRankingAsync(Guid categoryId, Guid roundId, bool includeNonPublic);
+        Task<object> GetEventOverallRankingAsync(Guid eventId, bool includeNonPublic);
+        Task<object> GetCategoryEventOverallRankingAsync(Guid categoryId, Guid eventId, bool includeNonPublic);
+        Task<object> GetEventReportAsync(Guid eventId, bool includeNonPublic);
     }
 }

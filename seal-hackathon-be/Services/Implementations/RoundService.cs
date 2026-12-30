@@ -27,9 +27,9 @@ namespace SEAL.NET.Services.Implementations
             _logger = logger;
         }
 
-        public async Task<ServiceResult> GetRoundsAsync(Guid eventId)
+        public async Task<ServiceResult> GetRoundsAsync(Guid eventId, bool includeNonPublic)
         {
-            var eventExists = await _context.Events.AnyAsync(e => e.EventId == eventId);
+            var eventExists = await _context.Events.VisibleTo(includeNonPublic).AnyAsync(e => e.EventId == eventId);
             if (!eventExists)
                 return ServiceResult.NotFound("Event not found.");
 
@@ -66,9 +66,10 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.Ok(rounds);
         }
 
-        public async Task<ServiceResult> GetRoundByIdAsync(Guid eventId, Guid roundId)
+        public async Task<ServiceResult> GetRoundByIdAsync(Guid eventId, Guid roundId, bool includeNonPublic)
         {
-            var round = await _context.Rounds
+            var round = await _context.Events.VisibleTo(includeNonPublic)
+                .SelectMany(e => e.Rounds)
                 .Where(r => r.EventId == eventId && r.RoundId == roundId)
                 .Include(r => r.PromptDocument)
                 .Select(r => new
