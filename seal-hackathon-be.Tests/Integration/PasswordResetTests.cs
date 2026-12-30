@@ -142,6 +142,22 @@ public sealed class PasswordResetTests(PostgresFixture postgres) : IAsyncLifetim
     }
 
     [Fact]
+    public async Task When_a_second_code_cannot_be_sent_the_first_ends_and_another_can_follow_at_once()
+    {
+        await AskForCodeAsync();
+        var first = _mailbox.Last;
+        await MoveSendTimesAsync(TimeSpan.FromMinutes(-2));
+        _mailbox.IsDown = true;
+        var failed = await SendAsync("forgot-password", new { email = _email });
+        _mailbox.IsDown = false;
+
+        Assert.Contains("any earlier code no longer works", await failed.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.BadRequest, await ResetAsync(first));
+        await AskForCodeAsync(expectedMails: 2);
+        Assert.Equal(HttpStatusCode.OK, await ResetAsync(_mailbox.Last));
+    }
+
+    [Fact]
     public async Task A_late_mail_failure_leaves_a_newer_code_alone()
     {
         _mailbox.IsDown = true;

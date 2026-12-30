@@ -105,6 +105,7 @@ Lists that keep growing (users, audit log, notifications) are paged and filtered
 - Chat and team pages ask the server for updates every few seconds. There are no WebSockets.
 - Uploaded files are stored in the database. That is simple to back up, but would not suit large files.
 - Someone who knows an email can use up its five reset codes an hour, so the owner may have to wait for a new one. Signing in still works.
+- When a new reset code cannot be sent, the code before it has already ended. The page says so, and a new one can be asked for at once.
 - The request limit is counted in memory, so it applies per server. Running several servers would need a shared counter.
 - Tables are created and updated when the API starts. With several servers this should be a separate deployment step.
 - Metrics are collected only while the [dashboard](OPERATIONS.md) is running, and its alerts are not sent anywhere.

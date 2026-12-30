@@ -47,8 +47,13 @@ function ErrorState({ message, onRetry }: { message: string; onRetry: () => void
   );
 }
 
+const isOver = (team: TeamDto) => team.eventStatus === "Completed" || team.eventStatus === "Cancelled";
+
 export default function SubmissionsView() {
-  const { teams, team, isLoading, error, refetch } = useMyTeams();
+  // Teams wait here for the event to start or the next round, so the page keeps itself up to date.
+  const { teams, team, isLoading, error, refetch } = useMyTeams({
+    refetchInterval: ({ state }) => (state.data?.every(isOver) ? false : 5000),
+  });
 
   if (isLoading) return <LoadingState />;
   if (!team && error) return <ErrorState message={error.message} onRetry={() => refetch()} />;
@@ -65,8 +70,8 @@ export default function SubmissionsView() {
   return (
     <>
       <TeamSelector teams={teams} team={team} />
-      {/* A new form for each team, so that links typed for one never reach another. */}
-      <TeamSubmission key={team.teamId} team={team} />
+      {/* A new form for each team and round, so that links typed for one never reach another. */}
+      <TeamSubmission key={`${team.teamId}:${team.currentRound?.roundId}`} team={team} />
     </>
   );
 }
