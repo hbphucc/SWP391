@@ -20,12 +20,12 @@ namespace SEAL.NET.Controllers
         [HttpGet]
         [AllowAnonymous]
         public async Task<IActionResult> GetPrizes([FromQuery] Guid? eventId)
-            => this.ToActionResult(await _prizeService.GetPrizesAsync(eventId));
+            => this.ToActionResult(await _prizeService.GetPrizesAsync(eventId, User.SeesNonPublicEvents()));
 
         [HttpGet("{id:guid}")]
         [AllowAnonymous]
         public async Task<IActionResult> GetPrizeById(Guid id)
-            => this.ToActionResult(await _prizeService.GetPrizeByIdAsync(id));
+            => this.ToActionResult(await _prizeService.GetPrizeByIdAsync(id, User.SeesNonPublicEvents()));
 
         [HttpPost]
         [Authorize(Roles = "Admin")]

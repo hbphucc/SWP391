@@ -100,7 +100,7 @@ public class AdvanceRoundTests(PostgresFixture postgres)
         for (var i = 1; i <= 5; i++) Scored(competition, round, criteria, judge, 8, minutesBeforeDeadline: i);
         early ??= Scored(competition, round, criteria, judge, 8, minutesBeforeDeadline: 60);
         await competition.SaveAsync();
-        var ranking = RankedTeams(await new RankingService(db).GetRoundRankingAsync(round.RoundId));
+        var ranking = RankedTeams(await new RankingService(db).GetRoundRankingAsync(round.RoundId, includeNonPublic: false));
 
         Assert.Equal(ServiceOutcome.Ok, (await AdvanceAsync(round)).Result.Outcome);
 
@@ -129,7 +129,7 @@ public class AdvanceRoundTests(PostgresFixture postgres)
             .Where(t => t.CategoryId == competition.Category.CategoryId)
             .OrderBy(t => t.FinalRank).ToListAsync();
         Assert.Equal(
-            RankedTeams(await new RankingService(after).GetRoundRankingAsync(final.RoundId)),
+            RankedTeams(await new RankingService(after).GetRoundRankingAsync(final.RoundId, includeNonPublic: false)),
             byFinalRank.Select(t => t.TeamId));
         Assert.Equal(early.TeamId, byFinalRank[0].TeamId);
         Assert.Equal(TeamStatus.Champion, byFinalRank[0].Status);

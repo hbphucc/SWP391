@@ -92,17 +92,18 @@ namespace SEAL.NET.Services.Implementations
             });
         }
 
-        public Task<object> GetRoundRankingAsync(Guid roundId) =>
-            RoundRankingAsync(roundId, t => true);
+        public Task<object> GetRoundRankingAsync(Guid roundId, bool includeNonPublic) =>
+            RoundRankingAsync(roundId, includeNonPublic, t => true);
 
-        public Task<object> GetCategoryRoundRankingAsync(Guid categoryId, Guid roundId) =>
-            RoundRankingAsync(roundId, t => t.CategoryId == categoryId);
+        public Task<object> GetCategoryRoundRankingAsync(Guid categoryId, Guid roundId, bool includeNonPublic) =>
+            RoundRankingAsync(roundId, includeNonPublic, t => t.CategoryId == categoryId);
 
         /// <summary>The teams that submitted to the round. The last round shows the final scores.</summary>
-        private async Task<object> RoundRankingAsync(Guid roundId, Expression<Func<Team, bool>> scope)
+        private async Task<object> RoundRankingAsync(Guid roundId, bool includeNonPublic, Expression<Func<Team, bool>> scope)
         {
-            var rounds = await _context.Rounds.AsNoTracking()
-                .Where(r => r.Event.Rounds.Any(other => other.RoundId == roundId))
+            var rounds = await _context.Events.VisibleTo(includeNonPublic).AsNoTracking()
+                .Where(e => e.Rounds.Any(r => r.RoundId == roundId))
+                .SelectMany(e => e.Rounds)
                 .ToListAsync();
             var currentRound = rounds.Find(r => r.RoundId == roundId);
             if (currentRound == null) return new List<object>();
@@ -146,18 +147,24 @@ namespace SEAL.NET.Services.Implementations
                 });
         }
 
-        public Task<object> GetEventOverallRankingAsync(Guid eventId) =>
-            OverallRankingAsync(eventId, t => t.Category.EventId == eventId);
+        public Task<object> GetEventOverallRankingAsync(Guid eventId, bool includeNonPublic) =>
+            OverallRankingAsync(eventId, includeNonPublic, t => true);
 
-        public Task<object> GetCategoryEventOverallRankingAsync(Guid categoryId, Guid eventId) =>
-            OverallRankingAsync(eventId, t => t.CategoryId == categoryId && t.Category.EventId == eventId);
+        public Task<object> GetCategoryEventOverallRankingAsync(Guid categoryId, Guid eventId, bool includeNonPublic) =>
+            OverallRankingAsync(eventId, includeNonPublic, t => t.CategoryId == categoryId);
 
-        private async Task<object> OverallRankingAsync(Guid eventId, Expression<Func<Team, bool>> scope)
+        private IQueryable<Team> TeamsIn(Guid eventId, bool includeNonPublic) =>
+            _context.Events.VisibleTo(includeNonPublic)
+                .Where(e => e.EventId == eventId)
+                .SelectMany(e => e.Categories)
+                .SelectMany(c => c.Teams);
+
+        private async Task<object> OverallRankingAsync(Guid eventId, bool includeNonPublic, Expression<Func<Team, bool>> scope)
         {
             var scoredRounds = await _context.Rounds.AsNoTracking()
                 .Where(r => r.EventId == eventId && !r.IsCalibration)
                 .ToListAsync();
-            var teams = await LoadTeamsAsync(_context.Teams.Where(scope));
+            var teams = await LoadTeamsAsync(TeamsIn(eventId, includeNonPublic).Where(scope));
 
             return teams
                 .Select(team => (
@@ -185,13 +192,13 @@ namespace SEAL.NET.Services.Implementations
                 });
         }
 
-        public async Task<object> GetEventReportAsync(Guid eventId)
+        public async Task<object> GetEventReportAsync(Guid eventId, bool includeNonPublic)
         {
             var scoredRounds = await _context.Rounds.AsNoTracking()
                 .Where(r => r.EventId == eventId && !r.IsCalibration)
                 .OrderBy(r => r.RoundOrder)
                 .ToListAsync();
-            var teams = await LoadTeamsAsync(_context.Teams.Where(t => t.Category.EventId == eventId));
+            var teams = await LoadTeamsAsync(TeamsIn(eventId, includeNonPublic));
 
             return teams
                 .Select(team => (

@@ -21,12 +21,12 @@ namespace SEAL.NET.Controllers
         [HttpGet]
         [AllowAnonymous]
         public async Task<IActionResult> GetCategories(Guid eventId)
-            => this.ToActionResult(await _categoryService.GetCategoriesAsync(eventId));
+            => this.ToActionResult(await _categoryService.GetCategoriesAsync(eventId, User.SeesNonPublicEvents()));
 
         [HttpGet("{categoryId}")]
         [AllowAnonymous]
         public async Task<IActionResult> GetCategoryById(Guid eventId, Guid categoryId)
-            => this.ToActionResult(await _categoryService.GetCategoryByIdAsync(eventId, categoryId));
+            => this.ToActionResult(await _categoryService.GetCategoryByIdAsync(eventId, categoryId, User.SeesNonPublicEvents()));
 
         [HttpPost]
         public async Task<IActionResult> CreateCategory(Guid eventId, [FromBody] CreateCategoryRequest request)

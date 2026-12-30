@@ -17,9 +17,9 @@ namespace SEAL.NET.Services.Implementations
             _context = context;
         }
 
-        public async Task<ServiceResult> GetCategoriesAsync(Guid eventId)
+        public async Task<ServiceResult> GetCategoriesAsync(Guid eventId, bool includeNonPublic)
         {
-            var eventExists = await _context.Events.AnyAsync(e => e.EventId == eventId);
+            var eventExists = await _context.Events.VisibleTo(includeNonPublic).AnyAsync(e => e.EventId == eventId);
             if (!eventExists)
                 return ServiceResult.NotFound("Event not found.");
 
@@ -42,9 +42,10 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.Ok(categories);
         }
 
-        public async Task<ServiceResult> GetCategoryByIdAsync(Guid eventId, Guid categoryId)
+        public async Task<ServiceResult> GetCategoryByIdAsync(Guid eventId, Guid categoryId, bool includeNonPublic)
         {
-            var category = await _context.Categories
+            var category = await _context.Events.VisibleTo(includeNonPublic)
+                .SelectMany(e => e.Categories)
                 .Where(c => c.EventId == eventId && c.CategoryId == categoryId)
                 .Select(c => new
                 {

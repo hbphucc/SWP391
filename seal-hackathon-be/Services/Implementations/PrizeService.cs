@@ -17,9 +17,13 @@ namespace SEAL.NET.Services.Implementations
             _context = context;
         }
 
-        public async Task<ServiceResult> GetPrizesAsync(Guid? eventId)
+        private IQueryable<Prize> VisiblePrizes(bool includeNonPublic) =>
+            _context.Prizes.AsNoTracking()
+                .Where(p => _context.Events.VisibleTo(includeNonPublic).Any(e => e.EventId == p.EventId));
+
+        public async Task<ServiceResult> GetPrizesAsync(Guid? eventId, bool includeNonPublic)
         {
-            var query = _context.Prizes.AsNoTracking().Include(p => p.Event).AsQueryable();
+            var query = VisiblePrizes(includeNonPublic);
 
             if (eventId.HasValue)
                 query = query.Where(p => p.EventId == eventId.Value);
@@ -43,10 +47,9 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.Ok(prizes);
         }
 
-        public async Task<ServiceResult> GetPrizeByIdAsync(Guid id)
+        public async Task<ServiceResult> GetPrizeByIdAsync(Guid id, bool includeNonPublic)
         {
-            var prize = await _context.Prizes.AsNoTracking()
-                .Include(p => p.Event)
+            var prize = await VisiblePrizes(includeNonPublic)
                 .Where(p => p.PrizeId == id)
                 .Select(p => new PrizeDto
                 {

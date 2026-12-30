@@ -76,21 +76,15 @@ namespace SEAL.NET.Services.Implementations
             }
         }
 
-        // Anonymous / non-Admin callers must not see Draft or Cancelled events.
-        // Admins (and other privileged roles via the controller) get everything.
-        private IQueryable<Event> VisibleEvents(bool includeNonPublic) =>
-            _context.Events.Where(e => includeNonPublic ||
-                (e.Status != EventStatus.Draft && e.Status != EventStatus.Cancelled));
-
         public Task<List<EventResponseDto>> GetAllEventsAsync(bool includeNonPublic) =>
-            VisibleEvents(includeNonPublic)
+            _context.Events.VisibleTo(includeNonPublic)
                 .OrderByDescending(e => e.CreatedAt)
                 .Select(ToDto)
                 .AsSplitQuery()
                 .ToListAsync();
 
         public Task<EventResponseDto?> GetEventByIdAsync(Guid id, bool includeNonPublic) =>
-            VisibleEvents(includeNonPublic)
+            _context.Events.VisibleTo(includeNonPublic)
                 .Where(e => e.EventId == id)
                 .Select(ToDto)
                 .AsSplitQuery()

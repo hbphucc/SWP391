@@ -30,18 +30,14 @@ namespace SEAL.NET.Controllers
         [HttpGet]
         public async Task<IActionResult> GetAllEvents()
         {
-            // Anonymous and non-Admin callers see only Published/Ongoing/Completed events.
-            // Admin and staff roles see everything including Draft/Cancelled.
-            var includeNonPublic = User.IsInRole("Admin") || User.IsInRole("Judge") || User.IsInRole("Mentor");
-            var result = await _eventService.GetAllEventsAsync(includeNonPublic);
+            var result = await _eventService.GetAllEventsAsync(User.SeesNonPublicEvents());
             return Ok(result);
         }
 
         [HttpGet("{id:guid}")]
         public async Task<IActionResult> GetEventById(Guid id)
         {
-            var includeNonPublic = User.IsInRole("Admin") || User.IsInRole("Judge") || User.IsInRole("Mentor");
-            var result = await _eventService.GetEventByIdAsync(id, includeNonPublic);
+            var result = await _eventService.GetEventByIdAsync(id, User.SeesNonPublicEvents());
             if (result == null) return this.ToActionResult(ServiceResult.NotFound("Event not found."));
             return Ok(result);
         }
