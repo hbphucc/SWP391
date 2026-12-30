@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 10.0.x
       # The integration tests start their own PostgreSQL through Docker, which
       # GitHub's Ubuntu runners already have.
       - run: dotnet test seal-hackathon-be.Tests/SEAL.NET.Tests.csproj --configuration Release

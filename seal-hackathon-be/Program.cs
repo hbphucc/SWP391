@@ -6,7 +6,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
-using Microsoft.OpenApi.Models;
+using Microsoft.OpenApi;
 using Npgsql;
 using Prometheus;
 using SEAL.NET.Data;
@@ -275,7 +275,7 @@ builder.Services.AddEndpointsApiExplorer();
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    options.KnownNetworks.Clear();
+    options.KnownIPNetworks.Clear();
     options.KnownProxies.Clear();
 });
 builder.Services.AddSwaggerGen(options =>
@@ -288,19 +288,9 @@ builder.Services.AddSwaggerGen(options =>
         Description = "Authentication uses the HttpOnly seal_token cookie set by POST /api/auth/login. Browser clients do not read or store the token."
     });
 
-    options.AddSecurityRequirement(new OpenApiSecurityRequirement
+    options.AddSecurityRequirement(document => new OpenApiSecurityRequirement
     {
-        {
-            new OpenApiSecurityScheme
-            {
-                Reference = new OpenApiReference
-                {
-                    Type = ReferenceType.SecurityScheme,
-                    Id = "CookieAuth"
-                }
-            },
-            Array.Empty<string>()
-        }
+        [new OpenApiSecuritySchemeReference("CookieAuth", document)] = []
     });
 });
 
@@ -405,7 +395,9 @@ static string BuildNpgsqlConnectionString(string connectionString, IConfiguratio
         Timeout = configuration.GetValue<int?>("Database:TimeoutSeconds") ?? 15,
         CommandTimeout = configuration.GetValue<int?>("Database:CommandTimeoutSeconds") ?? 20,
         ConnectionIdleLifetime = configuration.GetValue<int?>("Database:ConnectionIdleLifetimeSeconds") ?? 10,
-        ConnectionPruningInterval = configuration.GetValue<int?>("Database:ConnectionPruningIntervalSeconds") ?? 5
+        ConnectionPruningInterval = configuration.GetValue<int?>("Database:ConnectionPruningIntervalSeconds") ?? 5,
+        // Connections use TLS. Trying Kerberos first only logs an error, as the image has none.
+        GssEncryptionMode = GssEncryptionMode.Disable
     };
 
     return builder.ConnectionString;

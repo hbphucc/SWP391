@@ -27,7 +27,7 @@ groups:
 
       # Requests queue for a connection long before the database itself is busy.
       - alert: WaitingForTheDatabase
-        expr: npgsql_db_client_connections_pending_requests > 0
+        expr: npgsql_db_client_connection_npgsql_pending_requests > 0
         for: 2m
         annotations:
           summary: Requests are waiting for a free database connection.

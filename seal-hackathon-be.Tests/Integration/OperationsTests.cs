@@ -92,7 +92,7 @@ public sealed class OperationsTests(PostgresFixture postgres)
     }
 
     [Fact]
-    public async Task Metrics_show_the_database_without_saying_where_it_is()
+    public async Task Metrics_show_the_database_under_its_own_name()
     {
         var address = await postgres.CreateDatabaseAsync();
         await using var api = new ApiFactory(address, builder => builder.UseSetting("Metrics:Token", "scrape-me"));
@@ -104,7 +104,7 @@ public sealed class OperationsTests(PostgresFixture postgres)
         var metrics = await client.GetStringAsync("/metrics");
 
         var database = metrics.Split('\n').Where(line => line.Contains("db_client") && !line.StartsWith('#')).ToList();
-        foreach (var name in new[] { "commands_duration_bucket", "connections_usage", "connections_max" })
+        foreach (var name in new[] { "operation_duration_bucket", "connection_count", "connection_max" })
             Assert.Contains(database, line => line.Contains(name) && line.Contains("pool_name=\"seal\""));
         // The other tests' own connections are counted too, so look for this database only.
         Assert.DoesNotContain(new NpgsqlConnectionStringBuilder(address).Database!, metrics);
