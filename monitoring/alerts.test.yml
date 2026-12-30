@@ -82,12 +82,12 @@ tests:
   - name: A full connection pool is reported once it lasts
     interval: 15s
     input_series:
-      - series: npgsql_db_client_connections_pending_requests{pool_name="seal"}
+      - series: npgsql_db_client_connection_npgsql_pending_requests{db_client_connection_pool_name="seal"}
         values: "0x20 3x2 0x20 3x20"
     alert_rule_test:
       - { eval_time: 5m30s, alertname: WaitingForTheDatabase }
       - eval_time: 14m
         alertname: WaitingForTheDatabase
         exp_alerts:
-          - exp_labels: { pool_name: seal }
+          - exp_labels: { db_client_connection_pool_name: seal }
             exp_annotations: { summary: Requests are waiting for a free database connection. }

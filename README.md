@@ -11,7 +11,7 @@ The first page can take up to a minute while the free server wakes up.
 [![Next.js](https://img.shields.io/badge/Next.js-16-000000?style=for-the-badge&logo=nextdotjs&logoColor=white)](https://nextjs.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![.NET](https://img.shields.io/badge/.NET-8-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
+[![.NET](https://img.shields.io/badge/.NET-10-512BD4?style=for-the-badge&logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Supabase-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)](https://supabase.com/)
 
 [![CI](https://github.com/hbphucc/SWP391/actions/workflows/ci.yml/badge.svg)](https://github.com/hbphucc/SWP391/actions/workflows/ci.yml)
@@ -71,7 +71,7 @@ On the live demo you can register and use the site as a student. Judge, mentor a
 | Part | Technology |
 |---|---|
 | Frontend | Next.js 16, React 19, TypeScript, Ant Design, React Query |
-| Backend | ASP.NET Core 8, Entity Framework Core 8, ASP.NET Identity |
+| Backend | ASP.NET Core 10, Entity Framework Core 10, ASP.NET Identity |
 | Database | PostgreSQL |
 | Tests | xUnit with a real PostgreSQL (Testcontainers), Vitest and Testing Library, Playwright |
 | Hosting | Vercel (frontend), Render (backend), Supabase (database) |
@@ -96,7 +96,7 @@ flowchart LR
 
 ## Run it locally
 
-You need Docker, the .NET 8 SDK and Node.js 22.
+You need Docker, the .NET 10 SDK and Node.js 22.
 
 **1. Database**
 
