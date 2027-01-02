@@ -13,11 +13,24 @@ ANSWERS = {
     "/broken": HEAD + "500 Error\r\nContent-Length: 0\r\n\r\n",
     "/asleep": HEAD + "429 Too Many Requests\r\nCf-Mitigated: challenge\r\nContent-Length: 0\r\n\r\n",
     "/limited": HEAD + "429 Too Many Requests\r\nContent-Length: 0\r\n\r\n",
-    "/health": HEAD + "200 OK\r\nContent-Length: 20\r\n\r\n" + '{"status":"Healthy"}',
-    "/starting/health": HEAD + "200 OK\r\nContent-Length: 8\r\n\r\nStarting",
     "/hangs": HEAD + "200 OK\r\nContent-Length: 9\r\n\r\nhalf",
     "/cut-short": HEAD + "200 OK\r\nContent-Length: 9\r\n\r\nhalf",
 }
+# What /health can say with a 200. Only the first two mean that it works.
+REPORTS = {
+    "/health": '{"status":"Healthy","database":"Healthy"}',
+    "/spaced/health": '{ "database": "Healthy",\r\n\r\n  "status": "Healthy" }',
+    "/no-database/health": '{"status":"Healthy","database":"Unhealthy"}',
+    "/half-report/health": '{"status":"Healthy"}',
+    "/cut/health": '{"status":"Healthy","database":"Healthy"',
+    "/nested/health": '{"status":"Unhealthy","database":"Healthy","checks":[{"status":"Healthy","database":"Healthy"}]}',
+    "/two-reports/health": '{"status":"Unhealthy"} {"status":"Healthy","database":"Healthy"}',
+    "/list/health": '["Healthy"]',
+    "/starting/health": "Starting",
+    "/empty/health": "",
+}
+for path, body in REPORTS.items():
+    ANSWERS[path] = HEAD + f"200 OK\r\nContent-Length: {len(body)}\r\n\r\n{body}"
 asked = collections.Counter()
 
 def answer(client):
@@ -71,10 +84,13 @@ limited="$warning/limited answered 429, so the host may have turned the check aw
 for open in "" 7; do
   expect /asleep "$open" "$asleep"
   expect "/works /limited" "$open" "$limited"
-  expect /starting/health "$open" "$warning/starting/health answered 200 without its health report."
+  for report in no-database half-report cut nested two-reports list starting empty; do
+    expect "/$report/health" "$open" "$warning/$report/health answered 200, but did not report that it and its database are healthy."
+  done
 done
 expect "/limited /broken" "" "$limited"$'\n/broken answered 500.\n[create issue]'
 expect /health 7 $'Everything answers.\n[close issue]'
+expect /spaced/health 7 $'Everything answers.\n[close issue]'
 expect /hangs 7 "/hangs did not answer in full (curl error 28)."
 expect /cut-short 7 "/cut-short did not answer in full (curl error 18)."
 exit $failed

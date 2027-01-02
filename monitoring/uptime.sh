@@ -11,9 +11,14 @@ tries=${TRIES:-3} pause=${PAUSE:-30} timeout=${TIMEOUT:-90}
 # What tells the host's own answers from the backend's. Nothing here is secret.
 origin='^(server|retry-after|cf-ray|cf-mitigated|content-type|rndr-id|x-request-id|x-render-[a-z-]+):'
 
+# Whether this is one complete report, and says that the backend and its database are healthy.
+is_healthy() {
+  jq --slurp --exit-status 'length == 1 and (.[0] | .status == "Healthy" and .database == "Healthy")' <<< "$1" > /dev/null
+}
+
 # Prints nothing when the address works. Otherwise "down" or "unknown", and why.
 problem() {
-  local answer headers status
+  local answer headers body status
   # A server can say 200 and then never finish the page.
   answer=$(curl --silent --show-error --max-time "$timeout" --include "$1" | tr -d '\r\0') || {
     echo "down $1 did not answer in full (curl error $?)."
@@ -22,19 +27,17 @@ problem() {
   # An early answer may come before the real one, so the body starts after the last headers.
   while [[ $answer =~ ^HTTP[^\ ]*\ 1[0-9][0-9] ]]; do answer=${answer#*$'\n\n'}; done
   headers=${answer%%$'\n\n'*}
+  body=${answer#*$'\n\n'}
   status=$(sed -n '1s/^HTTP[^ ]* \([0-9]*\).*/\1/p' <<< "$headers")
-  if [ "$status" = 200 ]; then
-    # The host can answer 200 for a backend that is still starting.
-    if [[ $1 = */health && $answer != *'"status":"Healthy"'* ]]; then
-      echo "unknown $1 answered 200 without its health report."
-    fi
-    return
-  fi
+  if [ "$status" = 200 ] && { [[ $1 != */health ]] || is_healthy "$body"; }; then return; fi
   { echo "$1 answered $status:"; grep -iE "$origin" <<< "$headers" || true; } >&2
   if grep -qi '^cf-mitigated: challenge' <<< "$headers"; then
     echo "unknown $1 was not reached, because the host asks for a browser first."
   elif [ "$status" = 429 ]; then
     echo "unknown $1 answered 429, so the host may have turned the check away."
+  elif [ "$status" = 200 ]; then
+    # The backend answers 503 when it is not healthy, so this may be a page of the host.
+    echo "unknown $1 answered 200, but did not report that it and its database are healthy."
   else
     echo "down $1 answered $status."
   fi

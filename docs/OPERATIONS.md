@@ -14,9 +14,9 @@ GitHub opens the home page and the backend's `/health`, which also asks the data
 
 | The address | Means | What happens |
 |---|---|---|
-| Answers 200, and `/health` says it is healthy | Works | The open issue is closed, if there is one |
+| Answers 200, and `/health` reports that the backend and its database are healthy | Works | The open issue is closed, if there is one |
 | Answers another error, or does not answer in full | Down | An issue called "The site is not working" says which one and why, and GitHub emails whoever watches the repository. One outage is one issue |
-| Answers 429, asks for a browser, or `/health` answers 200 without its report | Not verified | The run shows a warning. No issue is opened or closed |
+| Answers 429, asks for a browser, or `/health` answers 200 without that report | Not verified | The run shows a warning. No issue is opened or closed |
 
 "Not verified" is not "works". The free hosting plan puts the backend to sleep after a quiet while, and the host may turn the check away instead of waking it. As long as that lasts, nobody knows whether the backend works. To find out, open its address in a browser. The run's log has the headers that show who answered.
 
