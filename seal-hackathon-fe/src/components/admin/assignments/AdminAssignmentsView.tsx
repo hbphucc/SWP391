@@ -90,8 +90,8 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
   const [selectedRoundId, setSelectedRoundId] = useState("");
   const [selectedCategoryId, setSelectedCategoryId] = useState("");
   const [chosenJudgeId, setChosenJudgeId] = useState("");
-  // Empty array = category-wide (assign judge to all teams in category).
-  // Non-empty = specific per-team assignments.
+  // Whether the judge gets the ticked teams or the whole category.
+  const [judgeTarget, setJudgeTarget] = useState<"teams" | "category">("teams");
   const [selectedTeamIds, setSelectedTeamIds] = useState<string[]>([]);
   const [chosenMentorId, setChosenMentorId] = useState("");
   // Mentoring is scoped to a round now, and the organiser picks the round first.
@@ -244,8 +244,8 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
     setSelectedCategoryId(categories[0]?.categoryId || "");
   }
 
-  // Show the teams this judge already has for the round and category, or none (the whole
-  // category). The judge stays selected, so one without an assignment can still be picked.
+  // Show what this judge already has for the round and category. The judge stays selected,
+  // so one without an assignment can still be picked.
   const teamsSource = [activeTab, selectedRoundId, selectedCategoryId, selectedJudgeId, judgeAssignmentsQuery.data];
   const [teamsSeededFrom, setTeamsSeededFrom] = useState<unknown[]>([]);
   if (teamsSource.some((value, index) => value !== teamsSeededFrom[index])) {
@@ -257,9 +257,20 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
           a.category.categoryId === selectedCategoryId &&
           a.judge.judgeId === selectedJudgeId,
       );
+      setJudgeTarget(assignment?.isCategoryWide ? "category" : "teams");
       setSelectedTeamIds(assignment?.isCategoryWide ? [] : (assignment?.category.teams?.map((t) => t.teamId) ?? []));
     }
   }
+
+  // Ticked teams the round no longer has, from an earlier assignment. They stay visible, because
+  // the backend refuses them, and dropping them unseen would change what the judge is given.
+  const teamNames = new Map(
+    [...categories, ...judgeAssignments.map((a) => a.category)].flatMap((c) => c.teams ?? []).map((t) => [t.teamId, t.teamName]),
+  );
+  const teamsThatLeft = selectedTeamIds
+    .filter((id) => !currentCategoryTeams.some((team) => team.teamId === id))
+    .map((teamId) => ({ teamId, teamName: teamNames.get(teamId) ?? "Unknown team" }));
+  const hasJudgeTarget = judgeTarget === "category" || (selectedTeamIds.length > 0 && teamsThatLeft.length === 0);
 
   // The judge-assignments query is keyed by selectedRoundId, so it refetches
   // automatically when the round filter changes — no separate effect needed.
@@ -382,6 +393,11 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
       message.warning("Select round, category, and judge.");
       return;
     }
+    if (!hasJudgeTarget) {
+      message.warning("Select teams that are in this round, or the entire category.");
+      return;
+    }
+    const teamIds = judgeTarget === "category" ? [] : selectedTeamIds;
     setBusyAction("assign");
     try {
       // Empty teamIds = backend treats it as category-wide assignment.
@@ -391,15 +407,14 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
           judgeId: selectedJudgeId,
           roundId: selectedRoundId,
           categoryId: selectedCategoryId,
-          teamIds: selectedTeamIds,
+          teamIds,
         }),
       });
       message.success(
-        selectedTeamIds.length > 0
-          ? `Judge assigned to ${selectedTeamIds.length} team(s).`
+        teamIds.length > 0
+          ? `Judge assigned to ${teamIds.length} team(s).`
           : "Judge assigned to entire category.",
       );
-      setSelectedTeamIds([]);
       await queryClient.invalidateQueries({ queryKey: ["judge-assignments"] });
     } catch (err) {
       message.error(err instanceof Error ? err.message : "Could not assign judge.");
@@ -697,48 +712,69 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                   </select>
                 </div>
 
-                {selectedCategoryId && (
+                <div className="form-group">
+                  <label className="form-label">Assign to</label>
+                  <div className={styles.targetGroup}>
+                    {([["teams", "Specific teams"], ["category", "Entire category"]] as const).map(([target, label]) => (
+                      <label key={target} className={styles.targetOption}>
+                        <input
+                          type="radio"
+                          name="judge-target"
+                          checked={judgeTarget === target}
+                          onChange={() => setJudgeTarget(target)}
+                        />
+                        <span className={styles.targetLabel}>{label}</span>
+                      </label>
+                    ))}
+                  </div>
+                  {judgeTarget === "category" && (
+                    <span className="form-hint">Covers every team in the category, including those that enter the round later.</span>
+                  )}
+                </div>
+
+                {selectedCategoryId && judgeTarget === "teams" && (
                   <div className={styles.teamsSection}>
                     <div className={styles.teamsSectionLabel}>
-                      Teams to manage{" "}
-                      <span className={styles.teamsSectionHint}>
-                        ({selectedTeamIds.length === 0 ? "leave empty = all teams in category" : `${selectedTeamIds.length} selected`})
-                      </span>
+                      Teams to manage <span className={styles.teamsSectionHint}>({selectedTeamIds.length} selected)</span>
                     </div>
-                    {currentCategoryTeams.length === 0 ? (
+                    {currentCategoryTeams.length === 0 && (
                       <div className={styles.teamsEmptyNote}>
                         No teams are active in this category for the selected round.
                       </div>
-                    ) : (
-                      <div className={styles.teamChipRow}>
-                        {currentCategoryTeams.map((team) => {
-                          const isChecked = selectedTeamIds.includes(team.teamId);
-                          return (
-                            <label
-                              key={team.teamId}
-                              className={styles.teamChip}
-                              style={{
-                                background: isChecked ? "rgba(99, 102, 241, 0.15)" : "var(--color-surface-2)",
-                                color: isChecked ? "var(--color-primary)" : "var(--color-text-2)",
-                                border: isChecked ? "1px solid var(--color-primary)" : "1px solid var(--color-border-2)",
-                              }}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={isChecked}
-                                onChange={() => toggleTeamSelection(team.teamId)}
-                                className={styles.teamChipCheckbox}
-                              />
-                              {team.teamName}
-                            </label>
-                          );
-                        })}
-                      </div>
+                    )}
+                    <div className={styles.teamChipRow}>
+                      {[...currentCategoryTeams, ...teamsThatLeft].map((team) => {
+                        const isChecked = selectedTeamIds.includes(team.teamId);
+                        const hasLeft = teamsThatLeft.some((left) => left.teamId === team.teamId);
+                        const color = hasLeft ? "var(--color-amber)" : "var(--color-primary)";
+                        return (
+                          <label
+                            key={team.teamId}
+                            className={styles.teamChip}
+                            style={{
+                              background: isChecked && !hasLeft ? "rgba(99, 102, 241, 0.15)" : "var(--color-surface-2)",
+                              color: isChecked ? color : "var(--color-text-2)",
+                              border: `1px solid ${isChecked ? color : "var(--color-border-2)"}`,
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleTeamSelection(team.teamId)}
+                              className={styles.teamChipCheckbox}
+                            />
+                            {team.teamName}{hasLeft && " (left the round)"}
+                          </label>
+                        );
+                      })}
+                    </div>
+                    {teamsThatLeft.length > 0 && (
+                      <span className="form-hint">Untick the teams that left the round before you assign this judge again.</span>
                     )}
                   </div>
                 )}
 
-                <button className="btn btn-primary" onClick={handleAssignJudge} disabled={loading || busyAction !== null || !selectedRoundId || !selectedCategoryId || !selectedJudgeId}>
+                <button className="btn btn-primary" onClick={handleAssignJudge} disabled={loading || busyAction !== null || !selectedRoundId || !selectedCategoryId || !selectedJudgeId || !hasJudgeTarget}>
                   {busyAction === "assign" ? <span className="spinner" /> : <><UserCheck size={16} /> Assign Judge</>}
                 </button>
               </div>

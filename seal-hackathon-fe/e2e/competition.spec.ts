@@ -202,6 +202,7 @@ async function appointJudge(page: Page, round: string) {
   await form.locator("select").nth(0).selectOption(round);
   await form.locator("select").nth(1).selectOption(TRACK);
   await form.locator("select").nth(2).selectOption("Dr. Judge (judge@example.com)");
+  await form.getByRole("radio", { name: "Entire category" }).check();
   await form.getByRole("button", { name: "Assign Judge" }).click();
   await expect(page.getByText(`${TRACK} · ${round}`)).toBeVisible();
 }
