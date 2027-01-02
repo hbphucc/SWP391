@@ -1,6 +1,5 @@
 "use client";
-/* eslint-disable react-hooks/set-state-in-effect */
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle, RefreshCw, Users } from "lucide-react";
 import { App } from "antd";
@@ -112,18 +111,18 @@ function TeamSubmission({ team }: { team: TeamDto }) {
 
   // Prefill the editable form from the loaded submission (re-seeds after refetch,
   // e.g. once a new submission lands).
-  useEffect(() => {
-    const submission = data?.submission;
-    if (submission) {
-      setForm((current) => ({
-        ...current,
-        repositoryUrl: submission.repositoryUrl ?? "",
-        demoUrl: submission.demoUrl ?? "",
-        slideUrl: submission.slideUrl ?? "",
-        videoUrl: "",
-      }));
-    }
-  }, [data?.submission]);
+  const submission = data?.submission;
+  const [seededFrom, setSeededFrom] = useState<SubmissionDto | null>(null);
+  if (submission && submission !== seededFrom) {
+    setSeededFrom(submission);
+    setForm((current) => ({
+      ...current,
+      repositoryUrl: submission.repositoryUrl ?? "",
+      demoUrl: submission.demoUrl ?? "",
+      slideUrl: submission.slideUrl ?? "",
+      videoUrl: "",
+    }));
+  }
 
   const handleDownloadPrompt = async () => {
     if (!team.promptDocumentId) return;

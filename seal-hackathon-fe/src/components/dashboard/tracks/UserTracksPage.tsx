@@ -1,10 +1,10 @@
 "use client";
-/* eslint-disable react-hooks/set-state-in-effect */
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Users, Bot, Globe, Smartphone, Shield, Lightbulb, Search, RefreshCw, ListChecks } from "lucide-react";
-import { App, Input } from "antd";
+import { Input } from "antd";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import PageHeader from "@/components/workspace/PageHeader";
 import styles from "./UserTracksPage.module.css";
 
@@ -37,7 +37,6 @@ type RoundWithCriteriaDto = {
 };
 
 export default function UserTracksPage() {
-  const { message } = App.useApp();
   const [eventId, setEventId] = useState("");
   const [searchText, setSearchText] = useState("");
 
@@ -52,9 +51,8 @@ export default function UserTracksPage() {
   });
 
   // Default to the first event once events load, while nothing is selected yet.
-  useEffect(() => {
-    if (!eventId && events.length > 0) setEventId(events[0].eventId);
-  }, [events, eventId]);
+  // Stored, so a reload that changes the order of events does not switch the one shown.
+  if (!eventId && events.length > 0) setEventId(events[0].eventId);
 
   const {
     data: tracks = [],
@@ -77,12 +75,8 @@ export default function UserTracksPage() {
     enabled: !!eventId,
   });
 
-  useEffect(() => {
-    if (eventsError) message.error(eventsError instanceof Error ? eventsError.message : "Could not load events.");
-  }, [eventsError, message]);
-  useEffect(() => {
-    if (tracksError) message.error(tracksError instanceof Error ? tracksError.message : "Could not load categories.");
-  }, [tracksError, message]);
+  useErrorToast(eventsError, "Could not load events.");
+  useErrorToast(tracksError, "Could not load categories.");
 
   const loading = eventsLoading || (!!eventId && (tracksLoading || roundsLoading));
 

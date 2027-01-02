@@ -1,10 +1,10 @@
 "use client";
-import React, { useEffect, type CSSProperties } from "react";
+import React, { type CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { Cloud, HardDrive, FileText, Image as ImageIcon, FileArchive, FileCode, FileQuestion, RefreshCw, ChevronRight } from "lucide-react";
-import { App } from "antd";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import styles from "./DashboardStoragePage.module.css";
 
 interface StorageCategory {
@@ -44,7 +44,6 @@ const CATEGORY_COLORS: Record<string, string> = {
 };
 
 export default function StoragePage() {
-  const { message } = App.useApp();
   const {
     data: stats = null,
     isLoading: loading,
@@ -55,9 +54,7 @@ export default function StoragePage() {
     queryFn: () => apiRequest<StorageStats>("/Documents/storage-stats"),
   });
 
-  useEffect(() => {
-    if (error) message.error(error instanceof Error ? error.message : "Could not load storage stats.");
-  }, [error, message]);
+  useErrorToast(error, "Could not load storage stats.");
 
   if (loading) {
     return (

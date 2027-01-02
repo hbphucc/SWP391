@@ -1,12 +1,11 @@
 ﻿"use client";
-/* eslint-disable @next/next/no-img-element */
-/* eslint-disable react-hooks/set-state-in-effect */
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { User, Save, Upload, Mail, GraduationCap, Phone, Lock, Code2 } from "lucide-react";
 import { App } from "antd";
 import { CurrentUser, apiRequest, apiUpload, fetchCurrentUser, resolveApiUrl } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import { useAuth } from "@/components/AuthProvider";
 import { DEVELOPER_ROLES, PROGRAMMING_LANGUAGES } from "@/lib/developerProfile";
 import { PASSWORD_PATTERN, PASSWORD_RULE_MESSAGE } from "@/lib/constants";
@@ -18,7 +17,7 @@ export default function ProfilePage() {
   const { message } = App.useApp();
   const { refresh } = useAuth();
   const [user, setUser] = useState<CurrentUser | null>(null);
-  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const avatarUrl = user ? resolveApiUrl(user.avatarUrl) : null;
   const [saving, setSaving] = useState(false);
   const [passwordForm, setPasswordForm] = useState({
     currentPassword: "",
@@ -33,16 +32,9 @@ export default function ProfilePage() {
 
   // Seed the editable form once from the server truth; later edits live in local
   // state and the mutations below re-source via AuthProvider.refresh().
-  useEffect(() => {
-    if (loadedUser && !user) {
-      setUser(loadedUser);
-      setAvatarUrl(resolveApiUrl(loadedUser.avatarUrl));
-    }
-  }, [loadedUser, user]);
+  if (loadedUser && !user) setUser(loadedUser);
 
-  useEffect(() => {
-    if (error) message.error(error instanceof Error ? error.message : "Could not load profile.");
-  }, [error, message]);
+  useErrorToast(error, "Could not load profile.");
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -100,7 +92,6 @@ export default function ProfilePage() {
       const refreshed = await refresh();
       const nextUser = refreshed ?? updated;
       setUser(nextUser);
-      setAvatarUrl(resolveApiUrl(nextUser.avatarUrl));
       message.success("Avatar updated successfully.");
     } catch (err) {
       message.error(err instanceof Error ? err.message : "Could not upload avatar.");

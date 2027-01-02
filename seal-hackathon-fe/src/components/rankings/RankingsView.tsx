@@ -1,10 +1,10 @@
 "use client";
-/* eslint-disable react-hooks/set-state-in-effect */
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Trophy, Medal, Award, Download, Crown, RefreshCw } from "lucide-react";
 import { App } from "antd";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import { scoreColor } from "@/lib/scoreColor";
 
 type EventDto = {
@@ -89,12 +89,11 @@ export default function RankingsView({ embedded = false }: { embedded?: boolean 
 
   // Seed the selection to the first event/round once events arrive (only while
   // nothing is selected yet), preserving the previous load-then-default behavior.
-  useEffect(() => {
-    if (!eventId && events.length > 0) {
-      setEventId(events[0].eventId);
-      setRoundId(events[0].rounds?.[0]?.roundId || "");
-    }
-  }, [events, eventId]);
+  // Stored, so a reload that changes the order of events does not switch the one shown.
+  if (!eventId && events.length > 0) {
+    setEventId(events[0].eventId);
+    setRoundId(events[0].rounds?.[0]?.roundId || "");
+  }
 
   const selectedEvent = useMemo(
     () => events.find((event) => event.eventId === eventId) ?? null,
@@ -122,12 +121,8 @@ export default function RankingsView({ embedded = false }: { embedded?: boolean 
   });
 
   // Surface fetch failures as toasts, matching the prior imperative behavior.
-  useEffect(() => {
-    if (eventsError) message.error(eventsError instanceof Error ? eventsError.message : "Could not load events.");
-  }, [eventsError, message]);
-  useEffect(() => {
-    if (rankingsError) message.error(rankingsError instanceof Error ? rankingsError.message : "Could not load rankings.");
-  }, [rankingsError, message]);
+  useErrorToast(eventsError, "Could not load events.");
+  useErrorToast(rankingsError, "Could not load rankings.");
 
   const loading = eventsLoading || (!!roundId && rankingsLoading);
 

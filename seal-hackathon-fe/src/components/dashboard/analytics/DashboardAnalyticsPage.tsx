@@ -1,10 +1,10 @@
 "use client";
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
 import { BarChart3, Download, FileDown, Info, TrendingUp } from "lucide-react";
-import { App } from "antd";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import styles from "./DashboardAnalyticsPage.module.css";
 
 const CriterionRadarChart = dynamic(() => import("./analyticsCharts").then(m => m.CriterionRadarChart), { ssr: false });
@@ -155,7 +155,6 @@ function downloadCsv(filename: string, headers: string[], rows: (string | number
 }
 
 export default function AnalyticsPage({ audience = "judge" }: { audience?: AnalyticsAudience }) {
-  const { message } = App.useApp();
   const [selectedEventId, setSelectedEventId] = useState("all");
 
   const isAdminView = audience === "admin";
@@ -183,12 +182,8 @@ export default function AnalyticsPage({ audience = "judge" }: { audience?: Analy
       ),
   });
 
-  useEffect(() => {
-    if (eventsError) message.error(eventsError instanceof Error ? eventsError.message : "Could not load events.");
-  }, [eventsError, message]);
-  useEffect(() => {
-    if (analyticsError) message.error(analyticsError instanceof Error ? analyticsError.message : "Could not load analytics.");
-  }, [analyticsError, message]);
+  useErrorToast(eventsError, "Could not load events.");
+  useErrorToast(analyticsError, "Could not load analytics.");
 
   const selectedEventName = useMemo(() => {
     if (selectedEventId === "all") return "All events";

@@ -1,8 +1,9 @@
 "use client";
 
-import { useContext, useEffect, useState } from "react";
+import { useContext, useState } from "react";
 import { usePathname } from "next/navigation";
 import { Sun, Moon } from "lucide-react";
+import { useHydrated } from "@/lib/useHydrated";
 import { ThemeContext } from "./ThemeProvider";
 
 // Routes whose layout already renders a theme toggle in the TopBar — no need
@@ -12,18 +13,13 @@ const ROUTES_WITH_TOPBAR_TOGGLE = ["/dashboard", "/admin"];
 export default function FloatingThemeToggle() {
   const pathname = usePathname();
   const { isDarkMode, toggleTheme } = useContext(ThemeContext);
-  const [mounted, setMounted] = useState(false);
+  const hydrated = useHydrated();
   const [hover, setHover] = useState(false);
 
-  // Defer this path-dependent control until after mount. During SSR,
+  // Hold this path-dependent control back until after hydration. During SSR,
   // usePathname can disagree with the browser's first render and shift the
   // following dynamic chatbot placeholder into the wrong hydration slot.
-  useEffect(() => {
-    const timer = setTimeout(() => setMounted(true), 0);
-    return () => clearTimeout(timer);
-  }, []);
-
-  if (!mounted || !pathname) return null;
+  if (!hydrated || !pathname) return null;
   if (ROUTES_WITH_TOPBAR_TOGGLE.some((prefix) => pathname.startsWith(prefix))) {
     return null;
   }

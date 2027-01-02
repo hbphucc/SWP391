@@ -1,10 +1,11 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Typography, Table, Button, Space, Card, Drawer, Form, Input, InputNumber, App, Tag } from "antd";
 import { PlusOutlined, EditOutlined, DeleteOutlined, SearchOutlined, ReloadOutlined } from "@ant-design/icons";
 import { Lock } from "lucide-react";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 
 const { Text } = Typography;
 
@@ -62,9 +63,7 @@ export default function AdminPrizesView({
     enabled: !!eventId,
   });
 
-  useEffect(() => {
-    if (error) message.error(error instanceof Error ? error.message : "Could not load prizes.");
-  }, [error, message]);
+  useErrorToast(error, "Could not load prizes.");
 
   const showCreateDrawer = () => {
     if (isLocked) {

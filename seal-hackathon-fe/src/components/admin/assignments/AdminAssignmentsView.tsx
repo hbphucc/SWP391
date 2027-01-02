@@ -1,11 +1,11 @@
 "use client";
-/* eslint-disable react-hooks/set-state-in-effect */
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { UserCheck, Shield, RefreshCw, XCircle, Target, UserPlus } from "lucide-react";
 import { App } from "antd";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import styles from "./AdminAssignmentsView.module.css";
 
 type MentorAssignment = {
@@ -99,6 +99,11 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
   // Whether this assignment names one team or covers a whole track.
   const [mentorTarget, setMentorTarget] = useState<"team" | "track">("team");
   const [selectedMentorTeamId, setSelectedMentorTeamId] = useState("");
+  // The teams offered belong to the round, so a new round starts without one.
+  const selectMentorRound = (roundId: string) => {
+    setSelectedMentorRoundId(roundId);
+    setSelectedMentorTeamId("");
+  };
   const [selectedMentorCategoryId, setSelectedMentorCategoryId] = useState("");
   const [selectedRosterRoundId, setSelectedRosterRoundId] = useState("");
   const [selectedRosterUserId, setSelectedRosterUserId] = useState("");
@@ -204,25 +209,12 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
         ? roundSummaryQuery.isFetching
         : judgeAssignmentsQuery.isFetching || judgesQuery.isFetching || roundStaffQuery.isFetching;
 
-  useEffect(() => {
-    if (mentorAssignmentsQuery.error) message.error(mentorAssignmentsQuery.error instanceof Error ? mentorAssignmentsQuery.error.message : "Could not load mentor assignments.");
-  }, [mentorAssignmentsQuery.error, message]);
-  useEffect(() => {
-    if (roundSummaryQuery.error) message.error(roundSummaryQuery.error instanceof Error ? roundSummaryQuery.error.message : "Could not load round summary.");
-  }, [roundSummaryQuery.error, message]);
-  useEffect(() => {
-    if (judgeAssignmentsQuery.error) message.error(judgeAssignmentsQuery.error instanceof Error ? judgeAssignmentsQuery.error.message : "Could not load judge assignments.");
-  }, [judgeAssignmentsQuery.error, message]);
-  useEffect(() => {
-    if (judgesQuery.error) message.error(judgesQuery.error instanceof Error ? judgesQuery.error.message : "Could not load judges.");
-  }, [judgesQuery.error, message]);
-  useEffect(() => {
-    if (roundStaffQuery.error) message.error(roundStaffQuery.error instanceof Error ? roundStaffQuery.error.message : "Could not load the round roster.");
-  }, [roundStaffQuery.error, message]);
-  useEffect(() => {
-    const e = roundsQuery.error ?? categoriesQuery.error;
-    if (e) message.error(e instanceof Error ? e.message : "Could not load rounds/categories.");
-  }, [roundsQuery.error, categoriesQuery.error, message]);
+  useErrorToast(mentorAssignmentsQuery.error, "Could not load mentor assignments.");
+  useErrorToast(roundSummaryQuery.error, "Could not load round summary.");
+  useErrorToast(judgeAssignmentsQuery.error, "Could not load judge assignments.");
+  useErrorToast(judgesQuery.error, "Could not load judges.");
+  useErrorToast(roundStaffQuery.error, "Could not load the round roster.");
+  useErrorToast(roundsQuery.error ?? categoriesQuery.error, "Could not load rounds/categories.");
 
   const currentCategoryTeams = useMemo<CategoryTeam[]>(() => {
     if (!selectedCategoryId) return [];
@@ -232,49 +224,32 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
 
   // On rounds/categories (re)load — i.e. when the event changes — snap the round
   // and category selection to the first of each, mirroring the old behavior.
-  useEffect(() => {
-    setSelectedRoundId(rounds[0]?.roundId || "");
-    setSelectedMentorRoundId(rounds[0]?.roundId || "");
-    setSelectedRosterRoundId(rounds[0]?.roundId || "");
+  const [seededFrom, setSeededFrom] = useState<{ rounds?: RoundDto[]; categories?: CategoryDto[] }>({});
+  if (roundsQuery.data !== seededFrom.rounds || categoriesQuery.data !== seededFrom.categories) {
+    setSeededFrom({ rounds: roundsQuery.data, categories: categoriesQuery.data });
+    const firstRoundId = rounds[0]?.roundId || "";
+    setSelectedRoundId(firstRoundId);
+    setSelectedRosterRoundId(firstRoundId);
+    if (firstRoundId !== selectedMentorRoundId) selectMentorRound(firstRoundId);
     setSelectedCategoryId(categories[0]?.categoryId || "");
-  }, [rounds, categories]);
+  }
 
-  useEffect(() => {
-    setSelectedMentorTeamId("");
-  }, [selectedMentorRoundId]);
-
-  // Synchronize Judge and Team selection with existing assignments when round, category, or judge changes
-  useEffect(() => {
-    if (activeTab !== "judge" || !selectedRoundId || !selectedCategoryId) {
-      return;
+  // Show the teams this judge already has for the round and category, or none (the whole
+  // category). The judge stays selected, so one without an assignment can still be picked.
+  const teamsSource = [activeTab, selectedRoundId, selectedCategoryId, selectedJudgeId, judgeAssignmentsQuery.data];
+  const [teamsSeededFrom, setTeamsSeededFrom] = useState<unknown[]>([]);
+  if (teamsSource.some((value, index) => value !== teamsSeededFrom[index])) {
+    setTeamsSeededFrom(teamsSource);
+    if (activeTab === "judge" && selectedRoundId && selectedCategoryId) {
+      const assignment = judgeAssignments.find(
+        (a) =>
+          a.round.roundId === selectedRoundId &&
+          a.category.categoryId === selectedCategoryId &&
+          a.judge.judgeId === selectedJudgeId,
+      );
+      setSelectedTeamIds(assignment?.isCategoryWide ? [] : (assignment?.category.teams?.map((t) => t.teamId) ?? []));
     }
-
-    // 1. Search for an assignment specifically for the currently selected judge, round, and category
-    const specificAssignment = judgeAssignments.find(
-      (a) =>
-        a.round.roundId === selectedRoundId &&
-        a.category.categoryId === selectedCategoryId &&
-        a.judge.judgeId === selectedJudgeId
-    );
-
-    if (specificAssignment) {
-      const timer = setTimeout(() => {
-        if (specificAssignment.isCategoryWide) {
-          setSelectedTeamIds([]);
-        } else {
-          setSelectedTeamIds(specificAssignment.category.teams?.map((t) => t.teamId) ?? []);
-        }
-      }, 0);
-      return () => clearTimeout(timer);
-    }
-
-    // 2. If no assignment for this specific judge, reset team selection so admin can choose teams or assign category-wide.
-    // Do NOT override selectedJudgeId back to another judge, as that breaks selecting unassigned judges from the dropdown.
-    const timer = setTimeout(() => {
-      setSelectedTeamIds([]);
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [selectedRoundId, selectedCategoryId, selectedJudgeId, judgeAssignments, activeTab]);
+  }
 
   // The judge-assignments query is keyed by selectedRoundId, so it refetches
   // automatically when the round filter changes — no separate effect needed.
@@ -582,7 +557,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
               <div className={styles.formColumn}>
                 <div className="form-group">
                   <label className="form-label">Round</label>
-                  <select className="form-select" value={selectedMentorRoundId} onChange={(e) => setSelectedMentorRoundId(e.target.value)}>
+                  <select className="form-select" value={selectedMentorRoundId} onChange={(e) => selectMentorRound(e.target.value)}>
                     <option value="">Select a round...</option>
                     {rounds.map((r) => (<option key={r.roundId} value={r.roundId}>{r.roundName}</option>))}
                   </select>

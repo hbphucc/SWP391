@@ -1,9 +1,10 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Download, FileText, RotateCcw, Search, Shield } from "lucide-react";
 import { App, Table, Tag, Input } from "antd";
 import { apiRequest, fetchCurrentUser, type Paged } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import { useDebounced } from "@/lib/useDebounced";
 
 interface AuditLogItem {
@@ -82,9 +83,7 @@ export default function AuditLogsPage() {
     enabled: isAdmin,
   });
 
-  useEffect(() => {
-    if (logsError) message.error(logsError instanceof Error ? logsError.message : "Could not load audit logs.");
-  }, [logsError, message]);
+  useErrorToast(logsError, "Could not load audit logs.");
 
   const hasFilters = searchText.trim() || actionFilter !== "all" || entityFilter !== "all" || dateFilter !== "all";
 

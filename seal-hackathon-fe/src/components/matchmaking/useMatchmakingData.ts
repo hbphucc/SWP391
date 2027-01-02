@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
 import { apiRequest, fetchCurrentUser } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import { useMyTeams } from "@/components/team/useMyTeams";
 
 export interface UserData {
@@ -125,21 +126,11 @@ export function useMatchmakingData() {
   const loadingReceived = receivedQuery.isFetching;
 
   // Surface load failures as toasts (matching the previous per-load behavior).
-  useEffect(() => {
-    if (currentUserQuery.error) message.error("Could not load your account information.");
-  }, [currentUserQuery.error, message]);
-  useEffect(() => {
-    if (suggestionsQuery.error) message.error("Could not load candidate list.");
-  }, [suggestionsQuery.error, message]);
-  useEffect(() => {
-    if (recruitingQuery.error) message.error("Could not load recruiting teams list.");
-  }, [recruitingQuery.error, message]);
-  useEffect(() => {
-    if (sentQuery.error) message.error("Could not load sent invitations.");
-  }, [sentQuery.error, message]);
-  useEffect(() => {
-    if (receivedQuery.error) message.error("Could not load received invitations.");
-  }, [receivedQuery.error, message]);
+  useErrorToast(currentUserQuery.error, "Could not load your account information.", { hideDetail: true });
+  useErrorToast(suggestionsQuery.error, "Could not load candidate list.", { hideDetail: true });
+  useErrorToast(recruitingQuery.error, "Could not load recruiting teams list.", { hideDetail: true });
+  useErrorToast(sentQuery.error, "Could not load sent invitations.", { hideDetail: true });
+  useErrorToast(receivedQuery.error, "Could not load received invitations.", { hideDetail: true });
 
   const handleRequestToJoin = async (teamId: string, teamName: string) => {
     try {

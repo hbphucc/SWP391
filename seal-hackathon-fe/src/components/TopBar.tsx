@@ -1,8 +1,8 @@
 "use client";
-/* eslint-disable @next/next/no-img-element */
 
 import { useState, useRef, useEffect, useContext } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useHydrated } from "@/lib/useHydrated";
 import { useNotifications } from "@/lib/useNotifications";
 import { Search, Bell, Menu, Sun, Moon, ChevronDown, Settings, User, LogOut, Languages } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -29,11 +29,7 @@ export default function TopBar({ onMenuToggle, sidebarCollapsed }: TopBarProps) 
   // Avatar comes from /Auth/me (server truth); AuthProvider.refresh() after
   // an upload re-renders this with the new URL — no client storage involved.
   const avatar = currentUser ? resolveApiUrl(currentUser.avatarUrl) : null;
-  const [themeIconMounted, setThemeIconMounted] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => setThemeIconMounted(true), 0);
-    return () => clearTimeout(timer);
-  }, []);
+  const hydrated = useHydrated();
   const notifRef = useRef<HTMLDivElement>(null);
   const userRef = useRef<HTMLDivElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -192,7 +188,7 @@ export default function TopBar({ onMenuToggle, sidebarCollapsed }: TopBarProps) 
         </Dropdown>
 
         <button className={styles.iconBtn} onClick={toggleTheme} title="Toggle theme" aria-label="Toggle theme">
-          {themeIconMounted ? (isDarkMode ? <Sun size={18} /> : <Moon size={18} />) : null}
+          {hydrated ? (isDarkMode ? <Sun size={18} /> : <Moon size={18} />) : null}
         </button>
 
         <div className="dropdown" ref={notifRef}>

@@ -38,13 +38,11 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
   // otherwise a subsequent unauthenticated visit to a protected route would
   // still be allowed through. Pathname-change is our "navigation completed"
   // signal — it fires once for the route the caller pushed us to.
-  useEffect(() => {
-    if (loggingOut) {
-      const timer = setTimeout(() => setLoggingOut(false), 0);
-      return () => clearTimeout(timer);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pathname]);
+  const [lastPathname, setLastPathname] = useState(pathname);
+  if (pathname !== lastPathname) {
+    setLastPathname(pathname);
+    setLoggingOut(false);
+  }
 
   const refresh = useCallback(async (): Promise<CurrentUser | null> => {
     try {

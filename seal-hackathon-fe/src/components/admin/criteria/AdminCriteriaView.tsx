@@ -1,9 +1,10 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Plus, Trash2, Lock, LayoutTemplate } from "lucide-react";
 import { App, Table, Tag, Modal, Button, Input, InputNumber, Select } from "antd";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import CriteriaTemplateModal from "./CriteriaTemplateModal";
 
 interface CriteriaDto {
@@ -92,9 +93,7 @@ export default function AdminCriteriaView({
       ),
   });
 
-  useEffect(() => {
-    if (error) message.error(error instanceof Error ? error.message : "Could not load criteria.");
-  }, [error, message]);
+  useErrorToast(error, "Could not load criteria.");
 
   const openManageModal = (record: CriteriaRow) => {
     setSelectedRound({ roundId: record.key, roundName: record.round });

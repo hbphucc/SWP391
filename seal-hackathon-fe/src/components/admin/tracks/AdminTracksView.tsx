@@ -1,10 +1,11 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Table, Button, Space, Card, Drawer, Form, Input, App } from "antd";
 import { PlusOutlined, EditOutlined, DeleteOutlined, SearchOutlined, ReloadOutlined } from "@ant-design/icons";
 import { Lock } from "lucide-react";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 
 type CategoryDto = {
   categoryId: string;
@@ -49,9 +50,7 @@ export default function AdminTracksView({
     enabled: !!eventId,
   });
 
-  useEffect(() => {
-    if (error) message.error(error instanceof Error ? error.message : "Could not load categories.");
-  }, [error, message]);
+  useErrorToast(error, "Could not load categories.");
 
   const showCreateDrawer = () => {
     if (isLocked) {

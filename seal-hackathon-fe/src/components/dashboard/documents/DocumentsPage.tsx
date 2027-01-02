@@ -1,10 +1,10 @@
 "use client";
-/* eslint-disable react-hooks/set-state-in-effect */
-import { useState, useRef, useEffect, useMemo } from "react";
+import { useState, useRef, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { FileText, Download, Upload, Trash2, Search, X } from "lucide-react";
 import { App } from "antd";
 import { apiRequest, apiUpload, apiDownload } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import { useAuth } from "@/components/AuthProvider";
 import PageHeader from "@/components/workspace/PageHeader";
 import styles from "./DocumentsPage.module.css";
@@ -143,24 +143,14 @@ export default function DocumentsPage() {
   });
 
   // Keep the registered-event filter valid when the registration list changes.
-  useEffect(() => {
-    setSelectedRegisteredEventId((current) =>
-      current === "all" || registeredEventIds.includes(current) ? current : "all",
-    );
-  }, [registeredEventIds]);
+  if (selectedRegisteredEventId !== "all" && !registeredEventIds.includes(selectedRegisteredEventId)) {
+    setSelectedRegisteredEventId("all");
+  }
 
-  useEffect(() => {
-    if (eventsError) message.warning(eventsError instanceof Error ? eventsError.message : "Could not load events for document filters.");
-  }, [eventsError, message]);
-  useEffect(() => {
-    if (registrationsError) message.warning(registrationsError instanceof Error ? registrationsError.message : "Could not load registered events.");
-  }, [registrationsError, message]);
-  useEffect(() => {
-    if (mentorTeamsError) message.warning(mentorTeamsError instanceof Error ? mentorTeamsError.message : "Could not load mentor team filters.");
-  }, [mentorTeamsError, message]);
-  useEffect(() => {
-    if (docsError) message.error(docsError instanceof Error ? docsError.message : "Could not load documents.");
-  }, [docsError, message]);
+  useErrorToast(eventsError, "Could not load events for document filters.", { level: "warning" });
+  useErrorToast(registrationsError, "Could not load registered events.", { level: "warning" });
+  useErrorToast(mentorTeamsError, "Could not load mentor team filters.", { level: "warning" });
+  useErrorToast(docsError, "Could not load documents.");
 
   const registeredEvents = useMemo(() => {
     if (!usesRegisteredEventFilter) return [];

@@ -1,6 +1,7 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import { useNotifications } from "@/lib/useNotifications";
 import { useAuth } from "@/components/AuthProvider";
 import { App } from "antd";
@@ -54,7 +55,7 @@ export function useDashboardData() {
   const isMemberish = userRoles.includes("Member") || userRoles.includes("TeamLeader");
   const isMentorOrJudge = userRoles.includes("Mentor") || userRoles.includes("Judge");
 
-  const { data: rawEvents = [], isLoading, error: eventsError } = useQuery({
+  const { data: rawEvents = [], dataUpdatedAt, isLoading, error: eventsError } = useQuery({
     queryKey: ["events"],
     queryFn: () => apiRequest<EventDto[]>("/Events"),
   });
@@ -69,9 +70,7 @@ export function useDashboardData() {
     enabled: isMentorOrJudge,
   });
 
-  useEffect(() => {
-    if (eventsError) message.error(eventsError instanceof Error ? eventsError.message : "Could not load dashboard data.");
-  }, [eventsError, message]);
+  useErrorToast(eventsError, "Could not load dashboard data.");
 
   const events = useMemo<MappedEvent[]>(
     () =>
@@ -100,10 +99,8 @@ export function useDashboardData() {
   }, [events, isLoading]);
 
   const deadlines = useMemo<DeadlineItem[]>(() => {
-    // Deadlines are inherently relative to "now"; recomputing per render is fine
-    // and cheap (only when events change), so the impurity here is intentional.
-    // eslint-disable-next-line react-hooks/purity
-    const now = Date.now();
+    // Deadlines are relative to the moment the events were loaded.
+    const now = dataUpdatedAt;
     return rawEvents
       .flatMap((event) =>
         (event.rounds ?? [])
@@ -123,7 +120,7 @@ export function useDashboardData() {
         date: d.rawDate.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
         urgent: d.rawDate.getTime() - now < 1000 * 60 * 60 * 24 * 7,
       }));
-  }, [rawEvents]);
+  }, [rawEvents, dataUpdatedAt]);
 
   const activities = useMemo<ActivityItem[]>(
     () =>
