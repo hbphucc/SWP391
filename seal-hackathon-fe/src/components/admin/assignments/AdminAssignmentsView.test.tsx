@@ -25,23 +25,26 @@ const backend = (assignments: ReturnType<typeof assignment>[]) => ({
   assignments,
   summary: [{ roundId: "r1", roundName: "Round 1", roundOrder: 1, teamsInRound: 2, activeJudgeCount: 1, activeMentorCount: 1 }],
   slow: undefined as Promise<void> | undefined,
+  down: "", // the end of the address that does not work
 });
 
 async function open(assignments = [assignment("j1", ["B"]), assignment("j2", null)]) {
   const now = backend(assignments);
-  const api = fakeApi({
+  const routes: Record<string, () => Reply | Promise<Reply>> = {
     "GET /events/e1/rounds": () => ({ body: now.rounds }),
-    "GET /events/e1/categories": async (): Promise<Reply> => { await now.slow; return { body: now.categories }; },
-    "GET /admin/events/e1/registered-mentors": { body: [] },
-    "GET /admin/events/e1/registered-judges": { body: [judge("j1"), judge("j2"), judge("j3")] },
-    "GET /admin/round-staff": {
+    "GET /events/e1/categories": async () => { await now.slow; return { body: now.categories }; },
+    "GET /admin/events/e1/registered-mentors": () => ({ body: [] }),
+    "GET /admin/events/e1/registered-judges": () => ({ body: [judge("j1"), judge("j2"), judge("j3")] }),
+    "GET /admin/round-staff": () => ({
       body: [staff("m1", "Mentor", "r1"), staff("j1", "Judge", "r1"), staff("j2", "Judge", "r1"), staff("j3", "Judge", "r1")],
-    },
-    "GET /admin/mentors/assignments": { body: [] },
+    }),
+    "GET /admin/mentors/assignments": () => ({ body: [] }),
     "GET /admin/judge-assignments": () => ({ body: now.assignments }),
     "GET /admin/round-summary-reports/event/e1/round-summary": () => ({ body: now.summary }),
-    "POST /admin/judge-assignments": { body: { message: "Assigned." } },
-  });
+    "POST /admin/judge-assignments": () => ({ body: { message: "Assigned." } }),
+  };
+  const api = fakeApi(Object.fromEntries(Object.entries(routes).map(([route, answer]) => [route, () =>
+    now.down && route.endsWith(now.down) ? { status: 503, body: { message: "Unavailable" } } : answer()])));
   // As in the app, where an answer counts as fresh for a minute.
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
   const show = () => renderPage(<AdminAssignmentsView eventId="e1" />, client);
@@ -267,4 +270,47 @@ test("opening the screen again right after a round was closed shows where the te
   await waitFor(() => expect(screen.queryByRole("option", { name: /Team B/ })).not.toBeInTheDocument());
   expect(screen.getByRole("option", { name: /Team A/ })).toBeInTheDocument();
   expect(screen.getAllByRole("option", { name: "Round 3" })).not.toHaveLength(0);
+});
+
+test.each(["/rounds", "/categories", "/registered-judges", "/round-staff", "GET /admin/judge-assignments"])(
+  "a judge cannot be assigned after %s could not be refreshed", async (address) => {
+    const { user, sentTeams, assign } = await chooseJudge("j2"); // has the whole category
+    expect(assign).toBeEnabled();
+
+    // Someone else gives j2 one team, and this screen does not hear of it.
+    user.now.assignments = [assignment("j2", ["A"])];
+    user.now.down = address;
+    await refresh(user);
+    expect(assign).toBeDisabled();
+    expect(screen.getByText(/could not be loaded and may be out of date/)).toBeInTheDocument();
+    await user.click(assign);
+    expect(sentTeams()).toEqual([]);
+
+    user.now.down = "";
+    await refresh(user);
+    expect(screen.queryByText(/could not be loaded and may be out of date/)).not.toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Team A" })).toBeChecked();
+    await user.click(assign);
+    await waitFor(() => expect(sentTeams()).toEqual([["A"]]));
+  },
+);
+
+test("a mentor cannot be assigned after the teams could not be refreshed", async () => {
+  const user = await open();
+  await screen.findByRole("option", { name: /Mentor m1/ });
+  await user.selectOptions(selectWith(/Mentor m1/), "m1");
+  await user.selectOptions(selectWith(/Team A/), "A");
+  user.now.down = "/categories";
+  await refresh(user);
+  expect(screen.getByRole("button", { name: "Assign Mentor" })).toBeDisabled();
+});
+
+test("the summary counts a judge who was assigned a moment ago", async () => {
+  const user = await open();
+  await user.click(screen.getByRole("button", { name: "Round Summary" }));
+  await screen.findByRole("cell", { name: "2" });
+  await user.click(screen.getByRole("button", { name: "Judge Assignments" }));
+  user.now.summary = [{ ...user.now.summary[0], activeJudgeCount: 5 }];
+  await user.click(screen.getByRole("button", { name: "Round Summary" }));
+  expect(await screen.findByRole("cell", { name: "5" })).toBeInTheDocument();
 });

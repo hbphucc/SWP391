@@ -1,5 +1,5 @@
 import { useMemo, useState, useCallback } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { App } from "antd";
 import { apiRequest } from "@/lib/api";
@@ -20,6 +20,7 @@ export type { EventDto, RoundDto, TrackOption } from "./adminEventsTypes";
 export function useAdminEventsData() {
   const { message } = App.useApp();
   const { confirmAsync, promptReasonAsync } = useEventModals();
+  const queryClient = useQueryClient();
 
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -76,9 +77,14 @@ export function useAdminEventsData() {
     if (!events.some((event) => event.eventId === selectedEventId)) setSelectedEventId(events[0].eventId);
   }
 
+  // The tabs below stay mounted while hidden, so going back to one does not load it again. What
+  // they keep under [name, eventId] is refreshed here, because closing a round moves the teams.
   const refreshEvents = useCallback(async () => {
-    await refetchEvents();
-  }, [refetchEvents]);
+    await Promise.all([
+      refetchEvents(),
+      queryClient.invalidateQueries({ predicate: (query) => query.queryKey[1] === selectedEventId }),
+    ]);
+  }, [refetchEvents, queryClient, selectedEventId]);
 
   const selectedEvent = useMemo(
     () => events.find((ev) => ev.eventId === selectedEventId),
@@ -164,7 +170,7 @@ export function useAdminEventsData() {
       setEditingTime(false);
       setEditingRoundId("");
       selectEvent("");
-      await refreshEvents();
+      await refetchEvents(); // not its tabs, which would ask for an event that is gone
     } catch (err) {
       message.error(err instanceof Error ? err.message : "Could not delete event.");
     } finally {

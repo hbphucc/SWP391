@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { UserCheck, Shield, RefreshCw, XCircle, Target, UserPlus } from "lucide-react";
-import { App } from "antd";
+import { Alert, App } from "antd";
 import { apiRequest } from "@/lib/api";
 import { useErrorToast } from "@/lib/useErrorToast";
 import styles from "./AdminAssignmentsView.module.css";
@@ -122,6 +122,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
     queryKey: ["round-summary", eventId],
     queryFn: () => apiRequest<RoundSummaryDto[]>(`/admin/round-summary-reports/event/${eventId}/round-summary`),
     enabled: activeTab === "summary" && !!eventId,
+    staleTime: 0, // counts what the other two tabs change
   });
   const roundsQuery = useQuery({
     queryKey: ["event-rounds", eventId],
@@ -130,7 +131,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
     // round too. Leaving this on the judge tab alone left the mentor round picker
     // empty with no error to explain why.
     enabled: (activeTab === "judge" || activeTab === "mentor") && !!eventId,
-    staleTime: 0, // closing a round, on the tab next to this one, changes both of these
+    staleTime: 0, // teams change round on other screens
   });
   const categoriesQuery = useQuery({
     queryKey: ["event-categories", eventId],
@@ -214,7 +215,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
   const selectedMentorCategoryId = offered(chosenMentorCategoryId, categories.map((category) => category.categoryId));
   const selectedRosterUserId = offered(chosenRosterUserId, rosterCandidates.map((staff) => staff.id));
   const judgeAssignments = useMemo(() => judgeAssignmentsQuery.data ?? [], [judgeAssignmentsQuery.data]);
-  // Everything the open tab shows. Nothing can be assigned until all of it has arrived.
+  // Everything the open tab shows.
   const tabQueries = activeTab === "summary"
     ? [roundSummaryQuery]
     : [
@@ -222,6 +223,10 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
         activeTab === "mentor" ? mentorAssignmentsQuery : judgeAssignmentsQuery,
       ];
   const loading = tabQueries.some((query) => query.isFetching);
+  const loadFailed = tabQueries.some((query) => query.isError);
+  // A failed refresh leaves the old answer on the screen. Assigning a judge replaces what the
+  // judge has, so doing that from an old answer could undo what someone else has changed.
+  const isOutdated = loading || tabQueries.some((query) => !query.isSuccess);
   const handleRefresh = () => tabQueries.forEach((query) => void query.refetch());
 
   useErrorToast(mentorAssignmentsQuery.error, "Could not load mentor assignments.");
@@ -282,7 +287,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
   const hasJudgeTarget = judgeTarget === "category" || (selectedTeamIds.length > 0 && teamsThatLeft.length === 0);
 
   const handleAddToRoster = async () => {
-    if (busyAction) return;
+    if (busyAction || isOutdated) return;
     if (!selectedRosterRoundId || !selectedRosterUserId) {
       message.warning("Select a round and staff member first.");
       return;
@@ -346,7 +351,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
   // fact that both need the same round and mentor, which left the track button
   // dead with nothing on screen explaining why.
   const handleAssignMentor = async () => {
-    if (busyAction) return;
+    if (busyAction || isOutdated) return;
 
     const toTrack = mentorTarget === "track";
     const targetId = toTrack ? selectedMentorCategoryId : selectedMentorTeamId;
@@ -388,7 +393,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
   // (chat, documents, the conflict check) keeps working off a single model.
 
   const handleAssignJudge = async () => {
-    if (busyAction) return;
+    if (busyAction || isOutdated) return;
     if (!selectedRoundId || !selectedCategoryId || !selectedJudgeId) {
       message.warning("Select round, category, and judge.");
       return;
@@ -457,6 +462,12 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
           <RefreshCw size={14} /> Refresh
         </button>
       </div>
+      {loadFailed && (
+        <Alert
+          type="warning" showIcon style={{ marginBottom: "1rem" }}
+          title="Some of this could not be loaded and may be out of date. Refresh before you change anything."
+        />
+      )}
 
       <div className={styles.tabBar}>
         {(["mentor", "judge", "summary"] as const).map((tab) => (
@@ -505,7 +516,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                 <option value="Judge">Judge</option>
               </select>
             </div>
-            <button className="btn btn-primary" onClick={handleAddToRoster} disabled={loading || busyAction !== null || !selectedRosterRoundId || !selectedRosterUserId}>
+            <button className="btn btn-primary" onClick={handleAddToRoster} disabled={isOutdated || busyAction !== null || !selectedRosterRoundId || !selectedRosterUserId}>
               {busyAction === "add-roster" ? <span className="spinner" /> : <><UserPlus size={16} /> Add to round</>}
             </button>
           </div>
@@ -643,7 +654,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                   className="btn btn-primary"
                   onClick={handleAssignMentor}
                   disabled={
-                    loading ||
+                    isOutdated ||
                     busyAction !== null ||
                     !selectedMentorRoundId ||
                     !selectedMentorId ||
@@ -774,7 +785,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                   </div>
                 )}
 
-                <button className="btn btn-primary" onClick={handleAssignJudge} disabled={loading || busyAction !== null || !selectedRoundId || !selectedCategoryId || !selectedJudgeId || !hasJudgeTarget}>
+                <button className="btn btn-primary" onClick={handleAssignJudge} disabled={isOutdated || busyAction !== null || !selectedRoundId || !selectedCategoryId || !selectedJudgeId || !hasJudgeTarget}>
                   {busyAction === "assign" ? <span className="spinner" /> : <><UserCheck size={16} /> Assign Judge</>}
                 </button>
               </div>
