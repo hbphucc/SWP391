@@ -6,7 +6,7 @@ Runs a university hackathon from registration to final ranking.
 
 ### [Open the live demo →](https://swp-391-kappa.vercel.app)
 
-The first page can take up to a minute while the free server wakes up.
+The events can take up to a minute to appear while the free server wakes up.
 
 [![Next.js](https://img.shields.io/badge/Next.js-16-000000?style=for-the-badge&logo=nextdotjs&logoColor=white)](https://nextjs.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
@@ -49,13 +49,25 @@ All names and results are sample data.
 
 ## Try it
 
-On the live demo you can register and use the site as a student. Judge, mentor and admin accounts there are not public, so to try judging, [run it locally](#run-it-locally) with the [sample data](#sample-data). It includes an event whose projects are being scored.
+**On the live demo**
+
+The [live demo](https://swp-391-kappa.vercel.app) has three sample events: one finished, one being judged and one open for registration until late February 2027.
+
+- Without an account, scroll to **Featured Events** and select **View Details** on *Smart Campus Hackathon* to see its final standings.
+- Register as a student to use the dashboard at once, with no approval needed. In **Rankings**, choose *Smart Campus Hackathon* to see who won which prize, and why two teams were eliminated.
+
+Judge, mentor and admin accounts there are not public.
+
+**On your computer**
+
+To try judging, [run it locally](#run-it-locally) with the [sample data](#sample-data), which has the same three events.
 
 | Sign in as ([full addresses](#sample-data)) | What to try |
 |---|---|
-| Student: `demo.student1` | **Rankings** shows how the team won. On the dashboard, **Matchmaking** suggests teammates and says why |
+| Student: `demo.student1` | In **Rankings**, choose *Smart Campus Hackathon* to see how the team won |
+| Student: `demo.student19` | On the dashboard, **Matchmaking** suggests teammates and says why |
 | Judge: `demo.judge1` | The scoring steps below. **Analytics** shows how closely the judges agree |
-| Mentor: `demo.mentor` | The assigned team, and notes for it |
+| Mentor: `demo.mentor` | The two winning teams, and notes for them |
 | Admin: the account you set in `AdminBootstrap` | Events, rounds and criteria, judge assignments, closing a round, the audit log |
 
 **See a score change the ranking**
@@ -84,7 +96,7 @@ flowchart LR
     API --> GOOGLE["Google sign-in"]
 ```
 
-[docs/DESIGN.md](docs/DESIGN.md) explains the scoring rules, how simultaneous requests are handled, the security choices, and the known limits. [docs/BUSINESS_RULES.md](docs/BUSINESS_RULES.md) lists what each state of an event, round and team allows. [docs/BENCHMARK.md](docs/BENCHMARK.md) has the load test, what was slow and what changed.
+[docs/DESIGN.md](docs/DESIGN.md) explains the scoring rules, how simultaneous requests are handled, the security choices, and the known limits. [docs/BUSINESS_RULES.md](docs/BUSINESS_RULES.md) lists what each state of an event, round and team allows. [docs/BENCHMARK.md](docs/BENCHMARK.md) has the load test, what was slow and what changed. [docs/OPERATIONS.md](docs/OPERATIONS.md) explains how the running site is watched.
 
 ## Engineering challenges
 
@@ -116,7 +128,7 @@ In `appsettings.json`, set:
 - `ConnectionStrings:DefaultConnection` to `Host=localhost;Database=postgres;Username=postgres;Password=local`
 - `Jwt:Key` to any random text of 32 characters or more
 - `Cors:AllowedOrigins` to `["http://localhost:3000"]`
-- `AdminBootstrap` to `Enabled: true` with an email and password, for the first admin account
+- `AdminBootstrap` to `Enabled: true` with an email and password, for the first admin account. The password needs 6 characters or more, with an upper-case letter, a lower-case letter, a digit and a symbol
 
 ```bash
 dotnet run
@@ -137,11 +149,18 @@ Open http://localhost:3000.
 
 ### Sample data
 
-Set `DemoData:Enabled` to `true` to add three events: one finished, one being judged and one open for registration. All people in it are invented. Set `DemoData:Password` as well to be able to sign in as:
+The sample data has three events: one finished, one being judged and one open for registration. All people in it are invented. To add it, put this in `appsettings.json` with a password of your own, and start the backend again:
+
+```json
+"DemoData": { "Enabled": true, "Password": "<your password>" }
+```
+
+With that password you can sign in as:
 
 | Account | Role |
 |---|---|
 | `demo.student1@example.com` | Leader of a winning team |
+| `demo.student19@example.com` | Leader of a team that still has room |
 | `demo.judge1@example.com` | Judge |
 | `demo.mentor@example.com` | Mentor |
 
@@ -155,7 +174,7 @@ The backend tests start their own PostgreSQL, so Docker must be running.
 dotnet test seal-hackathon-be.Tests/SEAL.NET.Tests.csproj
 ```
 
-The frontend tests need only Node.js. They cover sign-in, page access, creating a team and scoring.
+The frontend tests need only Node.js. They cover sign-in, page access, teams, submissions, scoring and the main admin screens.
 
 ```bash
 cd seal-hackathon-fe
@@ -169,7 +188,7 @@ npx playwright install chromium
 npm run e2e
 ```
 
-Every pull request runs all three, the frontend lint and build, a check for packages with known vulnerabilities, and a scan of the git history for leaked secrets.
+Every pull request runs all three, the frontend lint and build, the tests of the alerts and the uptime check, a check for packages with known vulnerabilities, and a scan of the git history for leaked secrets.
 
 ## Settings
 
@@ -197,7 +216,7 @@ seal-hackathon-be/         ASP.NET Core API
   Data/, Migrations/       Database context, startup data, schema history
 seal-hackathon-be.Tests/   Unit and integration tests
 benchmarks/                Load test with k6
-docs/                      Design notes and benchmark
+docs/                      Design, business rules, benchmark and operations
 ```
 
 ## My contributions
