@@ -7,7 +7,7 @@ import { vi } from "vitest";
 const API = "http://api.test/api";
 
 export type Reply = { status?: number; body?: unknown };
-type Route = Reply | (() => Reply);
+type Route = Reply | (() => Reply | Promise<Reply>);
 
 /**
  * Stands in for the backend. Keys look like "POST /teams". A request with no
@@ -24,15 +24,16 @@ export function fakeApi(routes: Record<string, Route>) {
     const match = routes[route];
     const { status = 200, body } = match === undefined
       ? { status: 404, body: { code: "NotFound", message: `No fake reply for ${route}` } }
-      : typeof match === "function" ? match() : match;
+      : typeof match === "function" ? await match() : match;
     return new Response(body === undefined ? null : JSON.stringify(body), { status });
   });
 
   return { calls, sent: (route: string) => calls.filter((call) => call.route === route) };
 }
 
-export function renderPage(page: ReactNode) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+export function renderPage(
+  page: ReactNode, client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   return render(
     <QueryClientProvider client={client}>
       <App>{page}</App>

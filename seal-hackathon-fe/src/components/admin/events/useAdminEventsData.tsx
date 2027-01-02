@@ -1,5 +1,5 @@
 import { useMemo, useState, useCallback } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { App } from "antd";
 import { apiRequest } from "@/lib/api";
@@ -13,6 +13,7 @@ import {
 } from "./adminEventsTypes";
 import { useEventModals } from "./useEventModals";
 import { useCreateEventForm } from "./useCreateEventForm";
+import { refreshEventTabs } from "./refreshEventTabs";
 
 // Re-exported so the view components that import these from here keep working.
 export type { EventDto, RoundDto, TrackOption } from "./adminEventsTypes";
@@ -20,6 +21,7 @@ export type { EventDto, RoundDto, TrackOption } from "./adminEventsTypes";
 export function useAdminEventsData() {
   const { message } = App.useApp();
   const { confirmAsync, promptReasonAsync } = useEventModals();
+  const queryClient = useQueryClient();
 
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -76,9 +78,10 @@ export function useAdminEventsData() {
     if (!events.some((event) => event.eventId === selectedEventId)) setSelectedEventId(events[0].eventId);
   }
 
+  // With the tabs below, because closing a round moves the teams they show.
   const refreshEvents = useCallback(async () => {
-    await refetchEvents();
-  }, [refetchEvents]);
+    await Promise.all([refetchEvents(), refreshEventTabs(queryClient, selectedEventId)]);
+  }, [refetchEvents, queryClient, selectedEventId]);
 
   const selectedEvent = useMemo(
     () => events.find((ev) => ev.eventId === selectedEventId),
@@ -164,7 +167,7 @@ export function useAdminEventsData() {
       setEditingTime(false);
       setEditingRoundId("");
       selectEvent("");
-      await refreshEvents();
+      await refetchEvents(); // not its tabs, which would ask for an event that is gone
     } catch (err) {
       message.error(err instanceof Error ? err.message : "Could not delete event.");
     } finally {

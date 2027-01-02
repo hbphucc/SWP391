@@ -22,6 +22,27 @@ namespace SEAL.NET.Services.Common
             WHERE r."RoundId" = {roundId} FOR NO KEY UPDATE OF e
             """;
 
+        /// <summary>
+        /// Who judges or mentors in a round is changed like the round itself. There may be no
+        /// assignment yet to lock, and scores being saved depend on who is assigned.
+        /// </summary>
+        public static FormattableString ToChangeJudgeAssignment(Guid assignmentId) =>
+            $"""
+            SELECT 1 FROM "Events" e
+            JOIN "Rounds" r ON r."EventId" = e."EventId"
+            JOIN "JudgeAssignments" a ON a."RoundId" = r."RoundId"
+            WHERE a."AssignmentId" = {assignmentId} FOR NO KEY UPDATE OF e
+            """;
+
+        /// <summary>See <see cref="ToChangeJudgeAssignment"/>.</summary>
+        public static FormattableString ToChangeRoundStaff(Guid roundStaffId) =>
+            $"""
+            SELECT 1 FROM "Events" e
+            JOIN "Rounds" r ON r."EventId" = e."EventId"
+            JOIN "RoundStaffAssignments" a ON a."RoundId" = r."RoundId"
+            WHERE a."Id" = {roundStaffId} FOR NO KEY UPDATE OF e
+            """;
+
         /// <summary>Two changes to one team, such as a member leaving and an approval, take turns.</summary>
         public static FormattableString ToChangeTeam(Guid teamId) =>
             $"""

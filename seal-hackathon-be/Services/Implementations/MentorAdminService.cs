@@ -11,10 +11,12 @@ namespace SEAL.NET.Services.Implementations
     public class MentorAdminService : IMentorAdminService
     {
         private readonly ApplicationDbContext _context;
+        private readonly ILogger<MentorAdminService> _logger;
 
-        public MentorAdminService(ApplicationDbContext context)
+        public MentorAdminService(ApplicationDbContext context, ILogger<MentorAdminService> logger)
         {
             _context = context;
+            _logger = logger;
         }
 
         public async Task<ServiceResult> GetAssignmentsAsync(Guid? eventId = null)
@@ -55,7 +57,12 @@ namespace SEAL.NET.Services.Implementations
         /// the row that actually grants access to the team's chat and documents;
         /// getting onto the roster in the first place is RoundStaffService's job.
         /// </summary>
-        public async Task<ServiceResult> AssignMentorAsync(Guid? adminUserId, Guid mentorUserId, Guid roundId, Guid teamId)
+        public Task<ServiceResult> AssignMentorAsync(Guid? adminUserId, Guid mentorUserId, Guid roundId, Guid teamId) =>
+            LockedTransaction.RunAsync(
+                _context, _logger, EventLock.ToChangeRound(roundId),
+                () => TryAssignMentorAsync(adminUserId, mentorUserId, roundId, teamId));
+
+        private async Task<ServiceResult> TryAssignMentorAsync(Guid? adminUserId, Guid mentorUserId, Guid roundId, Guid teamId)
         {
             var round = await _context.Rounds.FirstOrDefaultAsync(r => r.RoundId == roundId);
             if (round == null)
@@ -81,6 +88,9 @@ namespace SEAL.NET.Services.Implementations
             var mentor = await _context.Users.FirstOrDefaultAsync(u => u.Id == mentorUserId);
             if (mentor == null)
                 return ServiceResult.NotFound("Mentor user not found.");
+
+            if (await ConflictOfInterest.JudgesTeamAsync(_context, mentorUserId, team))
+                return ServiceResult.BadRequest("This person is assigned to judge this team and cannot also mentor it.");
 
             // One mentor per team per round. An earlier round keeps whatever mentor it
             // had, which is the whole point of scoping these to a round.
@@ -129,7 +139,12 @@ namespace SEAL.NET.Services.Implementations
         /// picked up automatically, so the organiser applies it again. The result
         /// message reports how many teams were covered.
         /// </summary>
-        public async Task<ServiceResult> AssignMentorToCategoryAsync(Guid? adminUserId, Guid mentorUserId, Guid roundId, Guid categoryId)
+        public Task<ServiceResult> AssignMentorToCategoryAsync(Guid? adminUserId, Guid mentorUserId, Guid roundId, Guid categoryId) =>
+            LockedTransaction.RunAsync(
+                _context, _logger, EventLock.ToChangeRound(roundId),
+                () => TryAssignMentorToCategoryAsync(adminUserId, mentorUserId, roundId, categoryId));
+
+        private async Task<ServiceResult> TryAssignMentorToCategoryAsync(Guid? adminUserId, Guid mentorUserId, Guid roundId, Guid categoryId)
         {
             var round = await _context.Rounds.FirstOrDefaultAsync(r => r.RoundId == roundId);
             if (round == null)
