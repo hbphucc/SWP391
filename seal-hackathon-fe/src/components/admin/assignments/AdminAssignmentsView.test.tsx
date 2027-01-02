@@ -61,18 +61,45 @@ test("choosing a judge shows the teams that judge already has", async () => {
   }
 });
 
+/** The round picker of the form that holds `select`. */
+const roundOf = (select: HTMLSelectElement) =>
+  [...select.closest(".glass-card")!.querySelectorAll("select")].find((item) => item.querySelector('option[value="r2"]'))!;
+
 test("a mentor's team is cleared when the round changes", async () => {
   const user = await open();
   await screen.findByRole("option", { name: /Team A/ });
   await user.selectOptions(selectWith(/Team A/), "A");
   expect(selectWith(/Team A/)).toHaveValue("A");
 
-  const round = screen.getAllByRole("combobox").find((select) =>
-    select.closest(".form-group")?.textContent?.startsWith("Round") && (select as HTMLSelectElement).value === "r1"
-    && select.compareDocumentPosition(selectWith(/Team A/)) & Node.DOCUMENT_POSITION_FOLLOWING
-    && select.closest(".glass-card") === selectWith(/Team A/).closest(".glass-card"))!;
+  const round = roundOf(selectWith(/Team A/));
   await user.selectOptions(round, "r2");
   expect(selectWith(/Team C/)).toHaveValue("");
   await user.selectOptions(round, "r1");
   expect(selectWith(/Team A/)).toHaveValue("");
+});
+
+test("a judge who is not on the chosen round cannot be assigned", async () => {
+  const user = await open();
+  await user.click(screen.getByRole("button", { name: /judge/i }));
+  await screen.findByRole("option", { name: /Judge j1 \(round\)/ });
+  const assign = screen.getByRole("button", { name: "Assign Judge" });
+  await user.selectOptions(selectWith(/Judge j1 \(round\)/), "j1");
+  await waitFor(() => expect(assign).toBeEnabled());
+
+  await user.selectOptions(roundOf(selectWith(/Judge j1 \(round\)/)), "r2");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled()); // loaded
+  expect(assign).toBeDisabled();
+});
+
+test("a mentor who is not on the chosen round cannot be assigned", async () => {
+  const user = await open();
+  await screen.findByRole("option", { name: /Mentor m1/ });
+  const assign = screen.getByRole("button", { name: "Assign Mentor" });
+  await user.selectOptions(selectWith(/Mentor m1/), "m1");
+  await user.selectOptions(selectWith(/Team A/), "A");
+  expect(assign).toBeEnabled();
+
+  await user.selectOptions(roundOf(selectWith(/Team A/)), "r2");
+  await user.selectOptions(selectWith(/Team C/), "C");
+  expect(assign).toBeDisabled();
 });

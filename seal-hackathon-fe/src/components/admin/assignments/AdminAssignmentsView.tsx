@@ -73,6 +73,8 @@ type RoundStaffAssignment = {
   isActive: boolean;
 };
 
+const offered = (id: string, ids: string[]) => (ids.includes(id) ? id : "");
+
 /**
  * Scoped to a single event — `eventId` is the outer Events workspace's current
  * selection, not a local default. All three tabs (Mentor / Judge / Summary)
@@ -87,26 +89,26 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
 
   const [selectedRoundId, setSelectedRoundId] = useState("");
   const [selectedCategoryId, setSelectedCategoryId] = useState("");
-  const [selectedJudgeId, setSelectedJudgeId] = useState("");
+  const [chosenJudgeId, setChosenJudgeId] = useState("");
   // Empty array = category-wide (assign judge to all teams in category).
   // Non-empty = specific per-team assignments.
   const [selectedTeamIds, setSelectedTeamIds] = useState<string[]>([]);
-  const [selectedMentorId, setSelectedMentorId] = useState("");
+  const [chosenMentorId, setChosenMentorId] = useState("");
   // Mentoring is scoped to a round now, and the organiser picks the round first.
   // Kept separate from selectedRoundId so switching tabs does not move the other
   // tab's selection out from under them.
   const [selectedMentorRoundId, setSelectedMentorRoundId] = useState("");
   // Whether this assignment names one team or covers a whole track.
   const [mentorTarget, setMentorTarget] = useState<"team" | "track">("team");
-  const [selectedMentorTeamId, setSelectedMentorTeamId] = useState("");
+  const [chosenMentorTeamId, setChosenMentorTeamId] = useState("");
   // The teams offered belong to the round, so a new round starts without one.
   const selectMentorRound = (roundId: string) => {
     setSelectedMentorRoundId(roundId);
-    setSelectedMentorTeamId("");
+    setChosenMentorTeamId("");
   };
-  const [selectedMentorCategoryId, setSelectedMentorCategoryId] = useState("");
+  const [chosenMentorCategoryId, setChosenMentorCategoryId] = useState("");
   const [selectedRosterRoundId, setSelectedRosterRoundId] = useState("");
-  const [selectedRosterUserId, setSelectedRosterUserId] = useState("");
+  const [chosenRosterUserId, setChosenRosterUserId] = useState("");
   const [selectedRosterRole, setSelectedRosterRole] = useState<"Mentor" | "Judge">("Mentor");
 
   // Each tab's data is a role/tab-gated query. `judge-assignments` is additionally
@@ -201,6 +203,14 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
     }
     return list;
   }, [categories, selectedMentorRoundId]);
+
+  // A choice counts only while its list still offers it. Otherwise the picker would look
+  // empty after a change of round, and the button would send someone who is not on it.
+  const selectedJudgeId = offered(chosenJudgeId, judgeRoster.map((judge) => judge.userId));
+  const selectedMentorId = offered(chosenMentorId, mentorRoster.map((mentor) => mentor.userId));
+  const selectedMentorTeamId = offered(chosenMentorTeamId, mentorRoundTeams.map((team) => team.teamId));
+  const selectedMentorCategoryId = offered(chosenMentorCategoryId, categories.map((category) => category.categoryId));
+  const selectedRosterUserId = offered(chosenRosterUserId, rosterCandidates.map((staff) => staff.id));
   const judgeAssignments = useMemo(() => judgeAssignmentsQuery.data ?? [], [judgeAssignmentsQuery.data]);
   const loading =
     activeTab === "mentor"
@@ -278,7 +288,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
         }),
       });
       message.success(result.message);
-      setSelectedRosterUserId("");
+      setChosenRosterUserId("");
       await queryClient.invalidateQueries({ queryKey: ["round-staff", eventId] });
     } catch (err) {
       message.error(err instanceof Error ? err.message : "Could not add staff to this round.");
@@ -351,8 +361,8 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
       // The track endpoint reports how many teams it covered; the team one has
       // nothing to add, so fall back to a plain confirmation.
       message.success(res?.message ?? "Mentor assigned.");
-      if (toTrack) setSelectedMentorCategoryId("");
-      else setSelectedMentorTeamId("");
+      if (toTrack) setChosenMentorCategoryId("");
+      else setChosenMentorTeamId("");
       await queryClient.invalidateQueries({ queryKey: ["mentor-assignments", eventId] });
     } catch (err) {
       message.error(err instanceof Error ? err.message : "Could not assign mentor.");
@@ -468,7 +478,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
             </div>
             <div className="form-group">
               <label className="form-label">Staff member</label>
-              <select className="form-select" value={selectedRosterUserId} onChange={(e) => setSelectedRosterUserId(e.target.value)}>
+              <select className="form-select" value={selectedRosterUserId} onChange={(e) => setChosenRosterUserId(e.target.value)}>
                 <option value="">Select a registered staff member...</option>
                 {rosterCandidates.map((staff) => <option key={staff.id} value={staff.id}>{staff.fullName} ({staff.email})</option>)}
               </select>
@@ -564,7 +574,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                 </div>
                 <div className="form-group">
                   <label className="form-label">Mentor</label>
-                  <select className="form-select" value={selectedMentorId} onChange={(e) => setSelectedMentorId(e.target.value)}>
+                  <select className="form-select" value={selectedMentorId} onChange={(e) => setChosenMentorId(e.target.value)}>
                     <option value="">Select a mentor...</option>
                     {mentorRoster.map((mentor) => (<option key={mentor.id} value={mentor.userId}>{mentor.fullName} ({mentor.email})</option>))}
                   </select>
@@ -596,7 +606,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                 {mentorTarget === "team" ? (
                   <div className="form-group">
                     <label className="form-label">Team</label>
-                    <select className="form-select" value={selectedMentorTeamId} onChange={(e) => setSelectedMentorTeamId(e.target.value)}>
+                    <select className="form-select" value={selectedMentorTeamId} onChange={(e) => setChosenMentorTeamId(e.target.value)}>
                       <option value="">Select a team...</option>
                       {mentorRoundTeams.map((t) => (<option key={t.teamId} value={t.teamId}>{t.teamName} ({t.categoryName})</option>))}
                     </select>
@@ -604,7 +614,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                 ) : (
                   <div className="form-group">
                     <label className="form-label">Track</label>
-                    <select className="form-select" value={selectedMentorCategoryId} onChange={(e) => setSelectedMentorCategoryId(e.target.value)}>
+                    <select className="form-select" value={selectedMentorCategoryId} onChange={(e) => setChosenMentorCategoryId(e.target.value)}>
                       <option value="">Select a track...</option>
                       {categories.map((c) => (<option key={c.categoryId} value={c.categoryId}>{c.categoryName}</option>))}
                     </select>
@@ -681,7 +691,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                 </div>
                 <div className="form-group">
                   <label className="form-label">Judge</label>
-                  <select className="form-select" value={selectedJudgeId} onChange={(e) => setSelectedJudgeId(e.target.value)}>
+                  <select className="form-select" value={selectedJudgeId} onChange={(e) => setChosenJudgeId(e.target.value)}>
                     <option value="">Select a judge...</option>
                     {judgeRoster.map((judge) => (<option key={judge.id} value={judge.userId}>{judge.fullName} ({judge.email})</option>))}
                   </select>

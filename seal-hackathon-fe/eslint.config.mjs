@@ -14,7 +14,7 @@ const eslintConfig = defineConfig([
       "no-restricted-syntax": [
         "error",
         {
-          selector: "CallExpression[callee.name='setTimeout']:matches([arguments.length=1], [arguments.1.value=0])",
+          selector: "CallExpression:matches([callee.name='setTimeout'], [callee.object.name=/^(window|globalThis)$/][callee.property.name='setTimeout']):matches([arguments.length=1], [arguments.1.value=0])",
           message: "A timer without a delay hides an ordering problem. Set the state while rendering, or use useHydrated.",
         },
       ],

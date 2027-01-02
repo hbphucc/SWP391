@@ -49,6 +49,7 @@ export function useDashboardData() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<"all" | "active" | "upcoming">("all");
+  const [openedAt] = useState(() => Date.now());
   const userRoles = useMemo(() => user?.roles ?? [], [user?.roles]);
   const isAdmin = userRoles.includes("Admin");
   const canJudge = isAdmin || userRoles.includes("Judge");
@@ -99,8 +100,8 @@ export function useDashboardData() {
   }, [events, isLoading]);
 
   const deadlines = useMemo<DeadlineItem[]>(() => {
-    // Deadlines are relative to the moment the events were loaded.
-    const now = dataUpdatedAt;
+    // The events may come from the cache, loaded before this page was opened.
+    const now = Math.max(openedAt, dataUpdatedAt);
     return rawEvents
       .flatMap((event) =>
         (event.rounds ?? [])
@@ -120,7 +121,7 @@ export function useDashboardData() {
         date: d.rawDate.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
         urgent: d.rawDate.getTime() - now < 1000 * 60 * 60 * 24 * 7,
       }));
-  }, [rawEvents, dataUpdatedAt]);
+  }, [rawEvents, dataUpdatedAt, openedAt]);
 
   const activities = useMemo<ActivityItem[]>(
     () =>
