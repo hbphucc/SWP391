@@ -130,11 +130,13 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
     // round too. Leaving this on the judge tab alone left the mentor round picker
     // empty with no error to explain why.
     enabled: (activeTab === "judge" || activeTab === "mentor") && !!eventId,
+    staleTime: 0, // closing a round, on the tab next to this one, changes both of these
   });
   const categoriesQuery = useQuery({
     queryKey: ["event-categories", eventId],
     queryFn: () => apiRequest<CategoryDto[]>(`/events/${eventId}/categories`),
     enabled: (activeTab === "judge" || activeTab === "mentor") && !!eventId,
+    staleTime: 0,
   });
   const mentorsQuery = useQuery({
     queryKey: ["registered-mentors", eventId],
@@ -212,12 +214,15 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
   const selectedMentorCategoryId = offered(chosenMentorCategoryId, categories.map((category) => category.categoryId));
   const selectedRosterUserId = offered(chosenRosterUserId, rosterCandidates.map((staff) => staff.id));
   const judgeAssignments = useMemo(() => judgeAssignmentsQuery.data ?? [], [judgeAssignmentsQuery.data]);
-  const loading =
-    activeTab === "mentor"
-      ? mentorAssignmentsQuery.isFetching || mentorsQuery.isFetching || roundStaffQuery.isFetching
-      : activeTab === "summary"
-        ? roundSummaryQuery.isFetching
-        : judgeAssignmentsQuery.isFetching || judgesQuery.isFetching || roundStaffQuery.isFetching;
+  // Everything the open tab shows. Nothing can be assigned until all of it has arrived.
+  const tabQueries = activeTab === "summary"
+    ? [roundSummaryQuery]
+    : [
+        roundsQuery, categoriesQuery, mentorsQuery, judgesQuery, roundStaffQuery,
+        activeTab === "mentor" ? mentorAssignmentsQuery : judgeAssignmentsQuery,
+      ];
+  const loading = tabQueries.some((query) => query.isFetching);
+  const handleRefresh = () => tabQueries.forEach((query) => void query.refetch());
 
   useErrorToast(mentorAssignmentsQuery.error, "Could not load mentor assignments.");
   useErrorToast(roundSummaryQuery.error, "Could not load round summary.");
@@ -232,34 +237,38 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
       .filter((team) => team.currentRoundId === selectedRoundId);
   }, [selectedCategoryId, selectedRoundId, categories]);
 
-  // On rounds/categories (re)load — i.e. when the event changes — snap the round
-  // and category selection to the first of each, mirroring the old behavior.
+  // When the rounds or categories change, keep each choice that is still offered and take the
+  // first for the rest. Another event offers none of them, so there it starts at the first.
   const [seededFrom, setSeededFrom] = useState<{ rounds?: RoundDto[]; categories?: CategoryDto[] }>({});
   if (roundsQuery.data !== seededFrom.rounds || categoriesQuery.data !== seededFrom.categories) {
     setSeededFrom({ rounds: roundsQuery.data, categories: categoriesQuery.data });
-    const firstRoundId = rounds[0]?.roundId || "";
-    setSelectedRoundId(firstRoundId);
-    setSelectedRosterRoundId(firstRoundId);
-    if (firstRoundId !== selectedMentorRoundId) selectMentorRound(firstRoundId);
-    setSelectedCategoryId(categories[0]?.categoryId || "");
+    const roundIds = rounds.map((round) => round.roundId);
+    const categoryIds = categories.map((category) => category.categoryId);
+    const keepOrFirst = (id: string, ids: string[]) => offered(id, ids) || (ids[0] ?? "");
+    setSelectedRoundId(keepOrFirst(selectedRoundId, roundIds));
+    setSelectedRosterRoundId(keepOrFirst(selectedRosterRoundId, roundIds));
+    const mentorRoundId = keepOrFirst(selectedMentorRoundId, roundIds);
+    if (mentorRoundId !== selectedMentorRoundId) selectMentorRound(mentorRoundId);
+    setSelectedCategoryId(keepOrFirst(selectedCategoryId, categoryIds));
   }
 
   // Show what this judge already has for the round and category. The judge stays selected,
-  // so one without an assignment can still be picked.
-  const teamsSource = [activeTab, selectedRoundId, selectedCategoryId, selectedJudgeId, judgeAssignmentsQuery.data];
-  const [teamsSeededFrom, setTeamsSeededFrom] = useState<unknown[]>([]);
-  if (teamsSource.some((value, index) => value !== teamsSeededFrom[index])) {
+  // so one without an assignment can still be picked. What is ticked but not saved stays
+  // until one of these changes, so a refresh does not undo it.
+  const saved = judgeAssignments.find(
+    (a) =>
+      a.round.roundId === selectedRoundId &&
+      a.category.categoryId === selectedCategoryId &&
+      a.judge.judgeId === selectedJudgeId,
+  );
+  const savedTarget = saved?.isCategoryWide ? "category" : "teams";
+  const savedTeamIds = saved && !saved.isCategoryWide ? (saved.category.teams ?? []).map((team) => team.teamId).sort() : [];
+  const teamsSource = [activeTab, selectedRoundId, selectedCategoryId, selectedJudgeId, savedTarget, ...savedTeamIds].join();
+  const [teamsSeededFrom, setTeamsSeededFrom] = useState("");
+  if (teamsSource !== teamsSeededFrom) {
     setTeamsSeededFrom(teamsSource);
-    if (activeTab === "judge" && selectedRoundId && selectedCategoryId) {
-      const assignment = judgeAssignments.find(
-        (a) =>
-          a.round.roundId === selectedRoundId &&
-          a.category.categoryId === selectedCategoryId &&
-          a.judge.judgeId === selectedJudgeId,
-      );
-      setJudgeTarget(assignment?.isCategoryWide ? "category" : "teams");
-      setSelectedTeamIds(assignment?.isCategoryWide ? [] : (assignment?.category.teams?.map((t) => t.teamId) ?? []));
-    }
+    setJudgeTarget(savedTarget);
+    setSelectedTeamIds(savedTeamIds);
   }
 
   // Ticked teams the round no longer has, from an earlier assignment. They stay visible, because
@@ -271,15 +280,6 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
     .filter((id) => !currentCategoryTeams.some((team) => team.teamId === id))
     .map((teamId) => ({ teamId, teamName: teamNames.get(teamId) ?? "Unknown team" }));
   const hasJudgeTarget = judgeTarget === "category" || (selectedTeamIds.length > 0 && teamsThatLeft.length === 0);
-
-  // The judge-assignments query is keyed by selectedRoundId, so it refetches
-  // automatically when the round filter changes — no separate effect needed.
-
-  const handleRefresh = () => {
-    if (activeTab === "mentor") void mentorAssignmentsQuery.refetch();
-    else if (activeTab === "judge") void judgeAssignmentsQuery.refetch();
-    if (activeTab !== "summary") void roundStaffQuery.refetch();
-  };
 
   const handleAddToRoster = async () => {
     if (busyAction) return;

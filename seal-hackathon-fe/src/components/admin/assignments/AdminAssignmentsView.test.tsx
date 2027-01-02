@@ -1,7 +1,8 @@
-import { screen, waitFor } from "@testing-library/react";
+import { QueryClient } from "@tanstack/react-query";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test } from "vitest";
-import { fakeApi, renderPage } from "@/test/helpers";
+import { fakeApi, renderPage, type Reply } from "@/test/helpers";
 import AdminAssignmentsView from "./AdminAssignmentsView";
 
 const team = (id: string, round: string) => ({ teamId: id, teamName: `Team ${id}`, currentRoundId: round });
@@ -16,24 +17,38 @@ const assignment = (judgeId: string, teams: string[] | null) => ({
   category: { categoryId: "c1", categoryName: "Web", teams: (teams ?? ["A", "B"]).map((id) => ({ teamId: id, teamName: `Team ${id}` })) },
 });
 
+/** What the backend answers. A test changes it to play another admin, then refreshes. */
+const web = (...teams: ReturnType<typeof team>[]) => ({ categoryId: "c1", categoryName: "Web", teams });
+const backend = (assignments: ReturnType<typeof assignment>[]) => ({
+  rounds: [{ roundId: "r1", roundName: "Round 1" }, { roundId: "r2", roundName: "Round 2" }],
+  categories: [web(team("A", "r1"), team("B", "r1"), team("C", "r2"))],
+  assignments,
+  summary: [{ roundId: "r1", roundName: "Round 1", roundOrder: 1, teamsInRound: 2, activeJudgeCount: 1, activeMentorCount: 1 }],
+  slow: undefined as Promise<void> | undefined,
+});
+
 async function open(assignments = [assignment("j1", ["B"]), assignment("j2", null)]) {
+  const now = backend(assignments);
   const api = fakeApi({
-    "GET /events/e1/rounds": { body: [{ roundId: "r1", roundName: "Round 1" }, { roundId: "r2", roundName: "Round 2" }] },
-    "GET /events/e1/categories": {
-      body: [{ categoryId: "c1", categoryName: "Web", teams: [team("A", "r1"), team("B", "r1"), team("C", "r2")] }],
-    },
+    "GET /events/e1/rounds": () => ({ body: now.rounds }),
+    "GET /events/e1/categories": async (): Promise<Reply> => { await now.slow; return { body: now.categories }; },
     "GET /admin/events/e1/registered-mentors": { body: [] },
     "GET /admin/events/e1/registered-judges": { body: [judge("j1"), judge("j2"), judge("j3")] },
     "GET /admin/round-staff": {
       body: [staff("m1", "Mentor", "r1"), staff("j1", "Judge", "r1"), staff("j2", "Judge", "r1"), staff("j3", "Judge", "r1")],
     },
     "GET /admin/mentors/assignments": { body: [] },
-    "GET /admin/judge-assignments": { body: assignments },
+    "GET /admin/judge-assignments": () => ({ body: now.assignments }),
+    "GET /admin/round-summary-reports/event/e1/round-summary": () => ({ body: now.summary }),
     "POST /admin/judge-assignments": { body: { message: "Assigned." } },
   });
-  renderPage(<AdminAssignmentsView eventId="e1" />);
+  // As in the app, where an answer counts as fresh for a minute.
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+  const show = () => renderPage(<AdminAssignmentsView eventId="e1" />, client);
+  const page = show();
   await screen.findAllByRole("option", { name: "Round 1" });
-  return Object.assign(userEvent.setup(), { api });
+  const reopen = () => { page.unmount(); show(); };
+  return Object.assign(userEvent.setup(), { api, now, reopen });
 }
 
 const selectWith = (option: string | RegExp) =>
@@ -152,4 +167,104 @@ test("a mentor who is not on the chosen round cannot be assigned", async () => {
   await user.selectOptions(roundOf(selectWith(/Team A/)), "r2");
   await user.selectOptions(selectWith(/Team C/), "C");
   expect(assign).toBeDisabled();
+});
+
+const refresh = async (user: Awaited<ReturnType<typeof open>>) => {
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled());
+};
+
+test("refreshing shows that a team has left the round since", async () => {
+  const { user, assign } = await chooseJudge("j1");
+  await user.click(screen.getByRole("checkbox", { name: "Team A" }));
+  expect(assign).toBeEnabled();
+
+  user.now.categories = [web(team("A", "r1"), team("B", "r2"), team("C", "r2"))];
+  await refresh(user);
+  expect(screen.getByRole("checkbox", { name: /Team B.*left the round/ })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Team A" })).toBeChecked(); // not saved yet, and not lost
+  expect(assign).toBeDisabled();
+});
+
+test("nothing can be assigned while the teams are being refreshed", async () => {
+  const { user, assign } = await chooseJudge("j1");
+  expect(assign).toBeEnabled();
+  let finish = () => {};
+  user.now.slow = new Promise((resolve) => { finish = resolve; });
+  await user.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(user.api.sent("GET /events/e1/categories")).toHaveLength(2));
+  await new Promise((resolve) => setTimeout(resolve, 50)); // everything else has answered
+  expect(assign).toBeDisabled();
+  finish();
+  await waitFor(() => expect(assign).toBeEnabled());
+});
+
+test("refreshing keeps the round and category while they still exist", async () => {
+  const { user } = await chooseJudge("j1");
+  const mobile = { categoryId: "c2", categoryName: "Mobile", teams: [team("D", "r2")] };
+  user.now.categories = [...user.now.categories, mobile];
+  await refresh(user);
+
+  const form = within(screen.getByRole("button", { name: "Assign Judge" }).closest<HTMLElement>(".glass-card")!);
+  const [round, category] = form.getAllByRole("combobox");
+  await user.selectOptions(round, "r2");
+  await user.selectOptions(category, "c2");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled());
+
+  user.now.categories = [user.now.categories[0], { ...mobile, teams: [...mobile.teams, team("E", "r2")] }];
+  await refresh(user);
+  expect(screen.getByRole("checkbox", { name: "Team E" })).toBeInTheDocument();
+  expect([round, category].map((select) => (select as HTMLSelectElement).value)).toEqual(["r2", "c2"]);
+
+  user.now.categories = [user.now.categories[0]];
+  await refresh(user);
+  expect([round, category].map((select) => (select as HTMLSelectElement).value)).toEqual(["r2", "c1"]);
+});
+
+test("refreshing keeps the ticks when only another judge's assignment changed", async () => {
+  const { user } = await chooseJudge("j1", [assignment("j1", ["B", "C"])]);
+  await user.click(screen.getByRole("checkbox", { name: "Team A" }));
+  user.now.assignments = [assignment("j3", ["A"]), assignment("j1", ["C", "B"])]; // same teams in another order
+  await refresh(user);
+  expect(screen.getByRole("checkbox", { name: "Team A" })).toBeChecked();
+
+  // This judge's own teams were changed, so what is saved now is shown.
+  user.now.assignments = [assignment("j1", ["A"])];
+  await refresh(user);
+  expect(screen.getByRole("checkbox", { name: "Team B" })).not.toBeChecked();
+});
+
+test("refreshing updates the teams a mentor can get", async () => {
+  const user = await open();
+  await screen.findByRole("option", { name: /Team A/ });
+  const rounds = screen.getAllByRole("option", { name: "Round 2" }).map((item) => item.closest("select")!);
+  expect(rounds).toHaveLength(2); // the roster's and the mentor's
+  for (const round of rounds) await user.selectOptions(round, "r2");
+  await user.selectOptions(selectWith(/Team C/), "C");
+
+  user.now.categories = [web(team("A", "r2"), team("B", "r1"), team("C", "r1"))];
+  await refresh(user);
+  expect(screen.queryByRole("option", { name: /Team C/ })).not.toBeInTheDocument();
+  expect(selectWith(/Team A/)).toHaveValue("");
+  expect(rounds.map((round) => round.value)).toEqual(["r2", "r2"]);
+});
+
+test("refreshing updates the summary", async () => {
+  const user = await open();
+  await user.click(screen.getByRole("button", { name: "Round Summary" }));
+  await screen.findByRole("cell", { name: "2" });
+  user.now.summary = [{ ...user.now.summary[0], teamsInRound: 7 }];
+  await refresh(user);
+  expect(screen.getByRole("cell", { name: "7" })).toBeInTheDocument();
+});
+
+test("opening the screen again right after a round was closed shows where the teams are now", async () => {
+  const user = await open();
+  await screen.findByRole("option", { name: /Team B/ });
+  user.now.rounds = [user.now.rounds[0], { roundId: "r3", roundName: "Round 3" }];
+  user.now.categories = [web(team("A", "r1"), team("B", "r2"))];
+  user.reopen();
+  await waitFor(() => expect(screen.queryByRole("option", { name: /Team B/ })).not.toBeInTheDocument());
+  expect(screen.getByRole("option", { name: /Team A/ })).toBeInTheDocument();
+  expect(screen.getAllByRole("option", { name: "Round 3" })).not.toHaveLength(0);
 });
