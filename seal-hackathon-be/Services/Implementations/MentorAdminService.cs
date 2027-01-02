@@ -89,6 +89,9 @@ namespace SEAL.NET.Services.Implementations
             if (mentor == null)
                 return ServiceResult.NotFound("Mentor user not found.");
 
+            if (await ConflictOfInterest.JudgesTeamAsync(_context, mentorUserId, team))
+                return ServiceResult.BadRequest("This person is assigned to judge this team and cannot also mentor it.");
+
             // One mentor per team per round. An earlier round keeps whatever mentor it
             // had, which is the whole point of scoping these to a round.
             var supersededOnThisRound = await _context.MentorAssignments

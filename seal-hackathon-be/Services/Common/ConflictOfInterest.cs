@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using SEAL.NET.Data;
+using SEAL.NET.Models.Entities;
 
 namespace SEAL.NET.Services.Common
 {
@@ -22,6 +23,16 @@ namespace SEAL.NET.Services.Common
                 ma.TeamId == teamId &&
                 // Pending or rejected invitations do not make someone a mentor.
                 ma.IsActive);
+
+        /// <summary>
+        /// True when this user is assigned to judge this team, by name or with its whole track.
+        /// In any round, like the check below: whoever becomes its mentor can no longer score it.
+        /// </summary>
+        public static Task<bool> JudgesTeamAsync(ApplicationDbContext db, Guid userId, Team team)
+            => db.JudgeAssignments.AnyAsync(ja =>
+                ja.JudgeId == userId &&
+                ja.CategoryId == team.CategoryId &&
+                (ja.TeamId == null || ja.TeamId == team.TeamId));
 
         /// <summary>Teams this user mentors, out of the ones given.</summary>
         public static Task<List<Guid>> MentoredTeamsAmongAsync(

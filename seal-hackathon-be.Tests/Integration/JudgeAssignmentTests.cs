@@ -60,6 +60,13 @@ public class JudgeAssignmentTests(PostgresFixture postgres)
             roster[0].UserId, roster[1].UserId, roster[0].Id);
     }
 
+    private async Task AddToRosterAsync(Guid roundId, Guid userId, RoundStaffRole role)
+    {
+        await using var db = postgres.CreateContext();
+        db.Add(new RoundStaffAssignment { RoundId = roundId, UserId = userId, Role = role });
+        await db.SaveChangesAsync();
+    }
+
     private async Task<ServiceResult> RunAsync(ApplicationDbContext db, Func<Services, Task<ServiceResult>> act)
     {
         var services = new ServiceCollection().AddLogging().AddSingleton(db);
@@ -208,16 +215,13 @@ public class JudgeAssignmentTests(PostgresFixture postgres)
 
     [Theory]
     [InlineData(true, true)]
+    [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(false, false)]
     public async Task Nobody_becomes_judge_and_mentor_of_a_team_at_once(bool judgeIsFirst, bool wholeTrack)
     {
         var scene = await ArrangeAsync();
-        await using (var db = postgres.CreateContext())
-        {
-            db.Add(new RoundStaffAssignment { RoundId = scene.RoundId, UserId = scene.JudgeId, Role = RoundStaffRole.Mentor });
-            await db.SaveChangesAsync();
-        }
+        await AddToRosterAsync(scene.RoundId, scene.JudgeId, RoundStaffRole.Mentor);
 
         Task<ServiceResult> Judge(ApplicationDbContext db) => RunAsync(db, Save(scene, scene.JudgeId, [], 1));
         Task<ServiceResult> Mentor(ApplicationDbContext db) => RunAsync(db, s => wholeTrack
@@ -227,6 +231,50 @@ public class JudgeAssignmentTests(PostgresFixture postgres)
             postgres, judgeIsFirst ? Judge : Mentor, judgeIsFirst ? Mentor : Judge);
 
         Assert.Equal((ServiceOutcome.Ok, ServiceOutcome.BadRequest), (first.Outcome, second.Outcome));
+    }
+
+    [Theory]
+    [InlineData("this team", false)]
+    [InlineData("another team", true)]
+    [InlineData("another track", true)]
+    [InlineData("the whole track", false)]
+    [InlineData("the whole track in the next round", false)] // the team may get there, and could not be scored
+    public async Task A_judge_can_mentor_only_a_team_they_do_not_judge(string judges, bool allowed)
+    {
+        var scene = await ArrangeAsync();
+        await AddToRosterAsync(scene.RoundId, scene.JudgeId, RoundStaffRole.Mentor);
+        await AddToRosterAsync(scene.RoundId, scene.OtherJudgeId, RoundStaffRole.Mentor);
+        var judged = scene;
+        if (judges.EndsWith("next round"))
+        {
+            await using var db = postgres.CreateContext();
+            var eventId = (await db.Rounds.FindAsync(scene.RoundId))!.EventId;
+            var next = new Round { RoundName = "Next", RoundOrder = 2, EventId = eventId };
+            db.Add(next);
+            await db.SaveChangesAsync();
+            await AddToRosterAsync(next.RoundId, scene.JudgeId, RoundStaffRole.Judge);
+            judged = scene with { RoundId = next.RoundId };
+        }
+        if (judges == "another track")
+        {
+            await using var db = postgres.CreateContext();
+            var track = new Category { CategoryName = "Mobile", EventId = (await db.Rounds.FindAsync(scene.RoundId))!.EventId };
+            db.Add(track);
+            await db.SaveChangesAsync();
+            judged = scene with { CategoryId = track.CategoryId };
+        }
+        int[] teams = judges switch { "this team" => [1], "another team" => [2], _ => [] };
+        Assert.Equal(ServiceOutcome.Ok, (await RunAsync(Save(judged, scene.JudgeId, [], teams))).Outcome);
+        Task<ServiceResult> Mentor(Guid userId) =>
+            RunAsync(s => s.Mentors.AssignMentorAsync(null, userId, scene.RoundId, scene.Teams[0]));
+        Assert.Equal(ServiceOutcome.Ok, (await Mentor(scene.OtherJudgeId)).Outcome);
+
+        Assert.Equal(allowed ? ServiceOutcome.Ok : ServiceOutcome.BadRequest, (await Mentor(scene.JudgeId)).Outcome);
+
+        // A refusal leaves the mentor the team had.
+        await using var check = postgres.CreateContext();
+        var mentor = await check.MentorAssignments.SingleAsync(a => a.TeamId == scene.Teams[0] && a.IsActive);
+        Assert.Equal(allowed ? scene.JudgeId : scene.OtherJudgeId, mentor.MentorUserId);
     }
 
     [Fact]
