@@ -3,9 +3,10 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { UserCheck, Shield, RefreshCw, XCircle, Target, UserPlus } from "lucide-react";
-import { App } from "antd";
+import { Alert, App } from "antd";
 import { apiRequest } from "@/lib/api";
 import { useErrorToast } from "@/lib/useErrorToast";
+import { refreshEventTabs } from "../events/refreshEventTabs";
 import styles from "./AdminAssignmentsView.module.css";
 
 type MentorAssignment = {
@@ -90,8 +91,8 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
   const [selectedRoundId, setSelectedRoundId] = useState("");
   const [selectedCategoryId, setSelectedCategoryId] = useState("");
   const [chosenJudgeId, setChosenJudgeId] = useState("");
-  // Empty array = category-wide (assign judge to all teams in category).
-  // Non-empty = specific per-team assignments.
+  // Whether the judge gets the ticked teams or the whole category.
+  const [judgeTarget, setJudgeTarget] = useState<"teams" | "category">("teams");
   const [selectedTeamIds, setSelectedTeamIds] = useState<string[]>([]);
   const [chosenMentorId, setChosenMentorId] = useState("");
   // Mentoring is scoped to a round now, and the organiser picks the round first.
@@ -122,6 +123,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
     queryKey: ["round-summary", eventId],
     queryFn: () => apiRequest<RoundSummaryDto[]>(`/admin/round-summary-reports/event/${eventId}/round-summary`),
     enabled: activeTab === "summary" && !!eventId,
+    staleTime: 0, // counts what the other two tabs change
   });
   const roundsQuery = useQuery({
     queryKey: ["event-rounds", eventId],
@@ -130,11 +132,13 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
     // round too. Leaving this on the judge tab alone left the mentor round picker
     // empty with no error to explain why.
     enabled: (activeTab === "judge" || activeTab === "mentor") && !!eventId,
+    staleTime: 0, // teams change round on other screens
   });
   const categoriesQuery = useQuery({
     queryKey: ["event-categories", eventId],
     queryFn: () => apiRequest<CategoryDto[]>(`/events/${eventId}/categories`),
     enabled: (activeTab === "judge" || activeTab === "mentor") && !!eventId,
+    staleTime: 0,
   });
   const mentorsQuery = useQuery({
     queryKey: ["registered-mentors", eventId],
@@ -212,12 +216,19 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
   const selectedMentorCategoryId = offered(chosenMentorCategoryId, categories.map((category) => category.categoryId));
   const selectedRosterUserId = offered(chosenRosterUserId, rosterCandidates.map((staff) => staff.id));
   const judgeAssignments = useMemo(() => judgeAssignmentsQuery.data ?? [], [judgeAssignmentsQuery.data]);
-  const loading =
-    activeTab === "mentor"
-      ? mentorAssignmentsQuery.isFetching || mentorsQuery.isFetching || roundStaffQuery.isFetching
-      : activeTab === "summary"
-        ? roundSummaryQuery.isFetching
-        : judgeAssignmentsQuery.isFetching || judgesQuery.isFetching || roundStaffQuery.isFetching;
+  // Everything the open tab shows.
+  const tabQueries = activeTab === "summary"
+    ? [roundSummaryQuery]
+    : [
+        roundsQuery, categoriesQuery, mentorsQuery, judgesQuery, roundStaffQuery,
+        activeTab === "mentor" ? mentorAssignmentsQuery : judgeAssignmentsQuery,
+      ];
+  const loading = tabQueries.some((query) => query.isFetching);
+  const loadFailed = tabQueries.some((query) => query.isError);
+  // A failed refresh leaves the old answer on the screen. Assigning a judge replaces what the
+  // judge has, so doing that from an old answer could undo what someone else has changed.
+  const isOutdated = loading || tabQueries.some((query) => !query.isSuccess);
+  const handleRefresh = () => tabQueries.forEach((query) => void query.refetch());
 
   useErrorToast(mentorAssignmentsQuery.error, "Could not load mentor assignments.");
   useErrorToast(roundSummaryQuery.error, "Could not load round summary.");
@@ -232,46 +243,52 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
       .filter((team) => team.currentRoundId === selectedRoundId);
   }, [selectedCategoryId, selectedRoundId, categories]);
 
-  // On rounds/categories (re)load — i.e. when the event changes — snap the round
-  // and category selection to the first of each, mirroring the old behavior.
+  // When the rounds or categories change, keep each choice that is still offered and take the
+  // first for the rest. Another event offers none of them, so there it starts at the first.
   const [seededFrom, setSeededFrom] = useState<{ rounds?: RoundDto[]; categories?: CategoryDto[] }>({});
   if (roundsQuery.data !== seededFrom.rounds || categoriesQuery.data !== seededFrom.categories) {
     setSeededFrom({ rounds: roundsQuery.data, categories: categoriesQuery.data });
-    const firstRoundId = rounds[0]?.roundId || "";
-    setSelectedRoundId(firstRoundId);
-    setSelectedRosterRoundId(firstRoundId);
-    if (firstRoundId !== selectedMentorRoundId) selectMentorRound(firstRoundId);
-    setSelectedCategoryId(categories[0]?.categoryId || "");
+    const roundIds = rounds.map((round) => round.roundId);
+    const categoryIds = categories.map((category) => category.categoryId);
+    const keepOrFirst = (id: string, ids: string[]) => offered(id, ids) || (ids[0] ?? "");
+    setSelectedRoundId(keepOrFirst(selectedRoundId, roundIds));
+    setSelectedRosterRoundId(keepOrFirst(selectedRosterRoundId, roundIds));
+    const mentorRoundId = keepOrFirst(selectedMentorRoundId, roundIds);
+    if (mentorRoundId !== selectedMentorRoundId) selectMentorRound(mentorRoundId);
+    setSelectedCategoryId(keepOrFirst(selectedCategoryId, categoryIds));
   }
 
-  // Show the teams this judge already has for the round and category, or none (the whole
-  // category). The judge stays selected, so one without an assignment can still be picked.
-  const teamsSource = [activeTab, selectedRoundId, selectedCategoryId, selectedJudgeId, judgeAssignmentsQuery.data];
-  const [teamsSeededFrom, setTeamsSeededFrom] = useState<unknown[]>([]);
-  if (teamsSource.some((value, index) => value !== teamsSeededFrom[index])) {
+  // Show what this judge already has for the round and category. The judge stays selected,
+  // so one without an assignment can still be picked. What is ticked but not saved stays
+  // until one of these changes, so a refresh does not undo it.
+  const saved = judgeAssignments.find(
+    (a) =>
+      a.round.roundId === selectedRoundId &&
+      a.category.categoryId === selectedCategoryId &&
+      a.judge.judgeId === selectedJudgeId,
+  );
+  const savedTarget = saved?.isCategoryWide ? "category" : "teams";
+  const savedTeamIds = saved && !saved.isCategoryWide ? (saved.category.teams ?? []).map((team) => team.teamId).sort() : [];
+  const teamsSource = [activeTab, selectedRoundId, selectedCategoryId, selectedJudgeId, savedTarget, ...savedTeamIds].join();
+  const [teamsSeededFrom, setTeamsSeededFrom] = useState("");
+  if (teamsSource !== teamsSeededFrom) {
     setTeamsSeededFrom(teamsSource);
-    if (activeTab === "judge" && selectedRoundId && selectedCategoryId) {
-      const assignment = judgeAssignments.find(
-        (a) =>
-          a.round.roundId === selectedRoundId &&
-          a.category.categoryId === selectedCategoryId &&
-          a.judge.judgeId === selectedJudgeId,
-      );
-      setSelectedTeamIds(assignment?.isCategoryWide ? [] : (assignment?.category.teams?.map((t) => t.teamId) ?? []));
-    }
+    setJudgeTarget(savedTarget);
+    setSelectedTeamIds(savedTeamIds);
   }
 
-  // The judge-assignments query is keyed by selectedRoundId, so it refetches
-  // automatically when the round filter changes — no separate effect needed.
-
-  const handleRefresh = () => {
-    if (activeTab === "mentor") void mentorAssignmentsQuery.refetch();
-    else if (activeTab === "judge") void judgeAssignmentsQuery.refetch();
-    if (activeTab !== "summary") void roundStaffQuery.refetch();
-  };
+  // Ticked teams the round no longer has, from an earlier assignment. They stay visible, because
+  // the backend refuses them, and dropping them unseen would change what the judge is given.
+  const teamNames = new Map(
+    [...categories, ...judgeAssignments.map((a) => a.category)].flatMap((c) => c.teams ?? []).map((t) => [t.teamId, t.teamName]),
+  );
+  const teamsThatLeft = selectedTeamIds
+    .filter((id) => !currentCategoryTeams.some((team) => team.teamId === id))
+    .map((teamId) => ({ teamId, teamName: teamNames.get(teamId) ?? "Unknown team" }));
+  const hasJudgeTarget = judgeTarget === "category" || (selectedTeamIds.length > 0 && teamsThatLeft.length === 0);
 
   const handleAddToRoster = async () => {
-    if (busyAction) return;
+    if (busyAction || isOutdated) return;
     if (!selectedRosterRoundId || !selectedRosterUserId) {
       message.warning("Select a round and staff member first.");
       return;
@@ -298,12 +315,12 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
   };
 
   const handleRemoveFromRoster = async (assignment: RoundStaffAssignment) => {
-    if (busyAction) return;
+    if (busyAction || isOutdated) return;
     setBusyAction(`remove-roster-${assignment.id}`);
     try {
       await apiRequest(`/admin/round-staff/${assignment.id}`, { method: "DELETE" });
       message.success("Staff member removed from the round roster.");
-      await queryClient.invalidateQueries({ queryKey: ["round-staff", eventId] });
+      await refreshEventTabs(queryClient, eventId); // their assignments in this round went with them
     } catch (err) {
       message.error(err instanceof Error ? err.message : "Could not remove staff from this round.");
     } finally {
@@ -312,6 +329,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
   };
 
   const handleDeactivateMentor = (assignment: MentorAssignment) => {
+    if (busyAction || isOutdated) return;
     modal.confirm({
       title: `Remove ${assignment.mentorName} from ${assignment.teamName}?`,
       okText: "Remove",
@@ -335,7 +353,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
   // fact that both need the same round and mentor, which left the track button
   // dead with nothing on screen explaining why.
   const handleAssignMentor = async () => {
-    if (busyAction) return;
+    if (busyAction || isOutdated) return;
 
     const toTrack = mentorTarget === "track";
     const targetId = toTrack ? selectedMentorCategoryId : selectedMentorTeamId;
@@ -377,11 +395,16 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
   // (chat, documents, the conflict check) keeps working off a single model.
 
   const handleAssignJudge = async () => {
-    if (busyAction) return;
+    if (busyAction || isOutdated) return;
     if (!selectedRoundId || !selectedCategoryId || !selectedJudgeId) {
       message.warning("Select round, category, and judge.");
       return;
     }
+    if (!hasJudgeTarget) {
+      message.warning("Select teams that are in this round, or the entire category.");
+      return;
+    }
+    const teamIds = judgeTarget === "category" ? [] : selectedTeamIds;
     setBusyAction("assign");
     try {
       // Empty teamIds = backend treats it as category-wide assignment.
@@ -391,15 +414,14 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
           judgeId: selectedJudgeId,
           roundId: selectedRoundId,
           categoryId: selectedCategoryId,
-          teamIds: selectedTeamIds,
+          teamIds,
         }),
       });
       message.success(
-        selectedTeamIds.length > 0
-          ? `Judge assigned to ${selectedTeamIds.length} team(s).`
+        teamIds.length > 0
+          ? `Judge assigned to ${teamIds.length} team(s).`
           : "Judge assigned to entire category.",
       );
-      setSelectedTeamIds([]);
       await queryClient.invalidateQueries({ queryKey: ["judge-assignments"] });
     } catch (err) {
       message.error(err instanceof Error ? err.message : "Could not assign judge.");
@@ -409,6 +431,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
   };
 
   const handleRemoveJudgeAssignment = (assignment: JudgeAssignmentDto) => {
+    if (busyAction || isOutdated) return;
     modal.confirm({
       title: `Remove ${assignment.judge.fullName} from ${assignment.category.categoryName} / ${assignment.round.roundName}?`,
       content: "All team assignments under this judge/round/category will be removed.",
@@ -442,6 +465,12 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
           <RefreshCw size={14} /> Refresh
         </button>
       </div>
+      {loadFailed && (
+        <Alert
+          type="warning" showIcon style={{ marginBottom: "1rem" }}
+          title="Some of this could not be loaded and may be out of date. Refresh before you change anything."
+        />
+      )}
 
       <div className={styles.tabBar}>
         {(["mentor", "judge", "summary"] as const).map((tab) => (
@@ -490,7 +519,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                 <option value="Judge">Judge</option>
               </select>
             </div>
-            <button className="btn btn-primary" onClick={handleAddToRoster} disabled={loading || busyAction !== null || !selectedRosterRoundId || !selectedRosterUserId}>
+            <button className="btn btn-primary" onClick={handleAddToRoster} disabled={isOutdated || busyAction !== null || !selectedRosterRoundId || !selectedRosterUserId}>
               {busyAction === "add-roster" ? <span className="spinner" /> : <><UserPlus size={16} /> Add to round</>}
             </button>
           </div>
@@ -502,7 +531,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                   <div className={styles.rowName}>{staff.fullName}</div>
                   <div className={styles.rowMeta}>{staff.roundName} · {staff.role}</div>
                 </div>
-                <button className="btn btn-ghost btn-sm" onClick={() => void handleRemoveFromRoster(staff)} disabled={busyAction !== null}>
+                <button className="btn btn-ghost btn-sm" onClick={() => void handleRemoveFromRoster(staff)} disabled={isOutdated || busyAction !== null}>
                   {busyAction === `remove-roster-${staff.id}` ? <span className="spinner" /> : <><XCircle size={14} /> Remove</>}
                 </button>
               </div>
@@ -628,7 +657,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                   className="btn btn-primary"
                   onClick={handleAssignMentor}
                   disabled={
-                    loading ||
+                    isOutdated ||
                     busyAction !== null ||
                     !selectedMentorRoundId ||
                     !selectedMentorId ||
@@ -658,7 +687,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                         </div>
                       </div>
                       {a.isActive && (
-                        <button className="btn btn-ghost btn-sm" onClick={() => handleDeactivateMentor(a)} disabled={busyAction !== null}>
+                        <button className="btn btn-ghost btn-sm" onClick={() => handleDeactivateMentor(a)} disabled={isOutdated || busyAction !== null}>
                           {busyAction === `remove-${a.id}` ? <span className="spinner" /> : <><XCircle size={14} /> Remove</>}
                         </button>
                       )}
@@ -697,48 +726,69 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                   </select>
                 </div>
 
-                {selectedCategoryId && (
+                <div className="form-group">
+                  <label className="form-label">Assign to</label>
+                  <div className={styles.targetGroup}>
+                    {([["teams", "Specific teams"], ["category", "Entire category"]] as const).map(([target, label]) => (
+                      <label key={target} className={styles.targetOption}>
+                        <input
+                          type="radio"
+                          name="judge-target"
+                          checked={judgeTarget === target}
+                          onChange={() => setJudgeTarget(target)}
+                        />
+                        <span className={styles.targetLabel}>{label}</span>
+                      </label>
+                    ))}
+                  </div>
+                  {judgeTarget === "category" && (
+                    <span className="form-hint">Covers every team in the category, including those that enter the round later.</span>
+                  )}
+                </div>
+
+                {selectedCategoryId && judgeTarget === "teams" && (
                   <div className={styles.teamsSection}>
                     <div className={styles.teamsSectionLabel}>
-                      Teams to manage{" "}
-                      <span className={styles.teamsSectionHint}>
-                        ({selectedTeamIds.length === 0 ? "leave empty = all teams in category" : `${selectedTeamIds.length} selected`})
-                      </span>
+                      Teams to manage <span className={styles.teamsSectionHint}>({selectedTeamIds.length} selected)</span>
                     </div>
-                    {currentCategoryTeams.length === 0 ? (
+                    {currentCategoryTeams.length === 0 && (
                       <div className={styles.teamsEmptyNote}>
                         No teams are active in this category for the selected round.
                       </div>
-                    ) : (
-                      <div className={styles.teamChipRow}>
-                        {currentCategoryTeams.map((team) => {
-                          const isChecked = selectedTeamIds.includes(team.teamId);
-                          return (
-                            <label
-                              key={team.teamId}
-                              className={styles.teamChip}
-                              style={{
-                                background: isChecked ? "rgba(99, 102, 241, 0.15)" : "var(--color-surface-2)",
-                                color: isChecked ? "var(--color-primary)" : "var(--color-text-2)",
-                                border: isChecked ? "1px solid var(--color-primary)" : "1px solid var(--color-border-2)",
-                              }}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={isChecked}
-                                onChange={() => toggleTeamSelection(team.teamId)}
-                                className={styles.teamChipCheckbox}
-                              />
-                              {team.teamName}
-                            </label>
-                          );
-                        })}
-                      </div>
+                    )}
+                    <div className={styles.teamChipRow}>
+                      {[...currentCategoryTeams, ...teamsThatLeft].map((team) => {
+                        const isChecked = selectedTeamIds.includes(team.teamId);
+                        const hasLeft = teamsThatLeft.some((left) => left.teamId === team.teamId);
+                        const color = hasLeft ? "var(--color-amber)" : "var(--color-primary)";
+                        return (
+                          <label
+                            key={team.teamId}
+                            className={styles.teamChip}
+                            style={{
+                              background: isChecked && !hasLeft ? "rgba(99, 102, 241, 0.15)" : "var(--color-surface-2)",
+                              color: isChecked ? color : "var(--color-text-2)",
+                              border: `1px solid ${isChecked ? color : "var(--color-border-2)"}`,
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleTeamSelection(team.teamId)}
+                              className={styles.teamChipCheckbox}
+                            />
+                            {team.teamName}{hasLeft && " (left the round)"}
+                          </label>
+                        );
+                      })}
+                    </div>
+                    {teamsThatLeft.length > 0 && (
+                      <span className="form-hint">Untick the teams that left the round before you assign this judge again.</span>
                     )}
                   </div>
                 )}
 
-                <button className="btn btn-primary" onClick={handleAssignJudge} disabled={loading || busyAction !== null || !selectedRoundId || !selectedCategoryId || !selectedJudgeId}>
+                <button className="btn btn-primary" onClick={handleAssignJudge} disabled={isOutdated || busyAction !== null || !selectedRoundId || !selectedCategoryId || !selectedJudgeId || !hasJudgeTarget}>
                   {busyAction === "assign" ? <span className="spinner" /> : <><UserCheck size={16} /> Assign Judge</>}
                 </button>
               </div>
@@ -770,7 +820,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                             <strong>Teams:</strong> {managedTeams}
                           </div>
                         </div>
-                        <button className="btn btn-ghost btn-sm" onClick={() => handleRemoveJudgeAssignment(a)} disabled={busyAction !== null}>
+                        <button className="btn btn-ghost btn-sm" onClick={() => handleRemoveJudgeAssignment(a)} disabled={isOutdated || busyAction !== null}>
                           {busyAction === `remove-${a.assignmentId}` ? <span className="spinner" /> : <><XCircle size={14} /> Remove</>}
                         </button>
                       </div>
