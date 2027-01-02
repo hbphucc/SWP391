@@ -13,11 +13,14 @@ namespace SEAL.NET.Services.Implementations
     {
         private readonly ApplicationDbContext _context;
         private readonly UserManager<ApplicationUser> _userManager;
+        private readonly ILogger<RoundStaffService> _logger;
 
-        public RoundStaffService(ApplicationDbContext context, UserManager<ApplicationUser> userManager)
+        public RoundStaffService(
+            ApplicationDbContext context, UserManager<ApplicationUser> userManager, ILogger<RoundStaffService> logger)
         {
             _context = context;
             _userManager = userManager;
+            _logger = logger;
         }
 
         public async Task<ServiceResult> GetAssignmentsAsync(Guid eventId)
@@ -43,7 +46,11 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.Ok(assignments);
         }
 
-        public async Task<ServiceResult> AssignAsync(Guid? adminUserId, Guid userId, Guid roundId, RoundStaffRole role)
+        public Task<ServiceResult> AssignAsync(Guid? adminUserId, Guid userId, Guid roundId, RoundStaffRole role) =>
+            LockedTransaction.RunAsync(
+                _context, _logger, EventLock.ToChangeRound(roundId), () => TryAssignAsync(adminUserId, userId, roundId, role));
+
+        private async Task<ServiceResult> TryAssignAsync(Guid? adminUserId, Guid userId, Guid roundId, RoundStaffRole role)
         {
             var round = await _context.Rounds.FindAsync(roundId);
             if (round == null) return ServiceResult.NotFound("Round not found.");
@@ -90,7 +97,10 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.OkMessage("Staff member added to the round roster.");
         }
 
-        public async Task<ServiceResult> DeactivateAsync(Guid id)
+        public Task<ServiceResult> DeactivateAsync(Guid id) =>
+            LockedTransaction.RunAsync(_context, _logger, EventLock.ToChangeRoundStaff(id), () => TryDeactivateAsync(id));
+
+        private async Task<ServiceResult> TryDeactivateAsync(Guid id)
         {
             var assignment = await _context.RoundStaffAssignments.FindAsync(id);
             if (assignment == null) return ServiceResult.NotFound("Round staff assignment not found.");

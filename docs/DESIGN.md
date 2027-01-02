@@ -50,13 +50,14 @@ Rules such as "at most five members" and "one team per event" need a read follow
 
 Serializable transactions would need no locks to be chosen, and were used before. But judges scoring different teams clashed too, because PostgreSQL tracks what was read in whole pages of a small table.
 
-Everything goes through the event's row. Work inside the event shares it: a score being saved also holds its submission, and a project being submitted or a change to a team also holds that team. Creating or renaming a team holds its track, so that two teams cannot take one name, and anything that puts someone in a team, or invites them, or answers for them, holds that person's row, because the teams involved are different rows. Several people are locked in the order of their ids. Changing the event or its rounds, closing a round included, holds the event alone. The order is always the event, then the team or submission, then the track, then the person, so two requests never wait for each other. So:
+Everything goes through the event's row. Work inside the event shares it: a score being saved also holds its submission, and a project being submitted or a change to a team also holds that team. Creating or renaming a team holds its track, so that two teams cannot take one name, and anything that puts someone in a team, or invites them, or answers for them, holds that person's row, because the teams involved are different rows. Several people are locked in the order of their ids. Changing the event or its rounds, closing a round included, holds the event alone. So does changing who judges or mentors a round, because there may be no assignment yet to lock. The order is always the event, then the team or submission, then the track, then the person, so two requests never wait for each other. So:
 
 - One judge's draft and final score are saved one after the other, and a late draft is refused.
 - Judges scoring different teams do not wait for each other.
 - Closing a round, or cancelling the event, waits for scores and submissions being saved, and those that arrive later are refused.
 - Two admins ending an event together, one by closing the final and one by cancelling, leave one result.
 - A judge finalizing and a team changing its links take turns. The judge also sends the revision they opened, so a change made while they were still reading is noticed too.
+- Two admins who give the same judge different teams do not undo each other. Taking turns is not enough here, because the second would still save what an old screen showed. So the request names the assignments that were on the screen, and gets a 409 with the code `AssignmentChanged` when there are newer ones. Every save writes new rows, so their ids serve as the version, and a separate version column is not needed.
 - Someone accepting two invitations at once joins one team, and two people taking the last place leave the team at five.
 - Someone joining a team while another one invites them has no invitation left, and an invitation keeps the first answer it got.
 - Creating or joining a team while the event is cancelled either finishes first or is refused.

@@ -48,6 +48,8 @@ type CategoryDto = {
 
 type JudgeAssignmentDto = {
   assignmentId: string;
+  /** One per team. Saving makes new ones, so they also tell whether someone has saved since. */
+  assignmentIds: string[];
   isCategoryWide: boolean;
   judge: { judgeId: string; fullName: string; email: string };
   round: { roundId: string; roundName: string };
@@ -415,6 +417,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
           roundId: selectedRoundId,
           categoryId: selectedCategoryId,
           teamIds,
+          expectedAssignmentIds: saved?.assignmentIds ?? [], // refused when these are no longer the latest
         }),
       });
       message.success(

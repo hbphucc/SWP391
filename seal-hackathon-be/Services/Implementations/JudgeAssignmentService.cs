@@ -14,15 +14,18 @@ namespace SEAL.NET.Services.Implementations
         private readonly ApplicationDbContext _context;
         private readonly UserManager<ApplicationUser> _userManager;
         private readonly INotificationService _notificationService;
+        private readonly ILogger<JudgeAssignmentService> _logger;
 
         public JudgeAssignmentService(
             ApplicationDbContext context, 
             UserManager<ApplicationUser> userManager,
-            INotificationService notificationService)
+            INotificationService notificationService,
+            ILogger<JudgeAssignmentService> logger)
         {
             _context = context;
             _userManager = userManager;
             _notificationService = notificationService;
+            _logger = logger;
         }
 
         public async Task<ServiceResult> GetAssignmentsAsync(Guid? eventId, Guid? roundId)
@@ -80,7 +83,25 @@ namespace SEAL.NET.Services.Implementations
             return ServiceResult.Ok(grouped);
         }
 
+        /// <summary>
+        /// Replaces what the judge has in this round and track. The lock makes two admins take
+        /// turns, and the ids tell the second that the screen they are saving from is old.
+        /// </summary>
         public async Task<ServiceResult> CreateAssignmentAsync(CreateJudgeAssignmentRequest request)
+        {
+            var notice = "";
+            var result = await LockedTransaction.RunAsync(
+                _context, _logger, EventLock.ToChangeRound(request.RoundId),
+                () => TryCreateAssignmentAsync(request, message => notice = message));
+
+            if (result.Outcome == ServiceOutcome.Ok)
+                await AfterCommit.NotifyAsync(_context, _logger, () =>
+                    _notificationService.CreateAsync(request.JudgeId, "New Judge Assignment", notice, "info"));
+
+            return result;
+        }
+
+        private async Task<ServiceResult> TryCreateAssignmentAsync(CreateJudgeAssignmentRequest request, Action<string> setNotice)
         {
             var judge = await _userManager.FindByIdAsync(request.JudgeId.ToString());
             if (judge == null)
@@ -100,6 +121,15 @@ namespace SEAL.NET.Services.Implementations
 
             if (round.EventId != category.EventId)
                 return ServiceResult.BadRequest("Round and category must belong to the same event.");
+
+            var existingForJudge = await _context.JudgeAssignments
+                .Where(a => a.JudgeId == request.JudgeId && a.RoundId == request.RoundId && a.CategoryId == request.CategoryId)
+                .ToListAsync();
+            // Every save writes new rows, so the same ids mean that nothing was saved in between.
+            if (!existingForJudge.Select(a => a.AssignmentId).ToHashSet().SetEquals(request.ExpectedAssignmentIds ?? []))
+                return ServiceResult.Conflict(
+                    "AssignmentChanged",
+                    "Someone else has changed this judge's assignment. Refresh and check the teams before saving.");
 
             // The judge must have registered for this event (added themselves via the
             // event registration flow). Having a global staff role is necessary but
@@ -180,13 +210,7 @@ namespace SEAL.NET.Services.Implementations
 
             // Remove existing assignments for this specific judge, round, and category combination
             // (to update or replace this judge's assigned teams without overwriting assignments of other judges).
-            var existingForJudge = await _context.JudgeAssignments
-                .Where(a => a.JudgeId == request.JudgeId && a.RoundId == request.RoundId && a.CategoryId == request.CategoryId)
-                .ToListAsync();
-            if (existingForJudge.Any())
-            {
-                _context.JudgeAssignments.RemoveRange(existingForJudge);
-            }
+            _context.JudgeAssignments.RemoveRange(existingForJudge);
 
             // Create assignments
             if (request.TeamIds != null && request.TeamIds.Any())
@@ -205,10 +229,8 @@ namespace SEAL.NET.Services.Implementations
                     _context.JudgeAssignments.Add(assignment);
                 }
 
-                // Send notification
                 string teamNamesStr = string.Join(", ", requestedTeams.Select(t => t.TeamName));
-                string notifMessage = $"You have been assigned to manage/grade the following teams in {category.CategoryName} for {round.RoundName}: {teamNamesStr}.";
-                await _notificationService.CreateAsync(request.JudgeId, "New Judge Assignment", notifMessage, "info");
+                setNotice($"You have been assigned to manage/grade the following teams in {category.CategoryName} for {round.RoundName}: {teamNamesStr}.");
             }
             else
             {
@@ -222,9 +244,7 @@ namespace SEAL.NET.Services.Implementations
                 };
                 _context.JudgeAssignments.Add(assignment);
 
-                // Send notification
-                string notifMessage = $"You have been assigned to manage/grade all teams in {category.CategoryName} for {round.RoundName}.";
-                await _notificationService.CreateAsync(request.JudgeId, "New Judge Assignment", notifMessage, "info");
+                setNotice($"You have been assigned to manage/grade all teams in {category.CategoryName} for {round.RoundName}.");
             }
 
             await _context.SaveChangesAsync();
@@ -235,7 +255,11 @@ namespace SEAL.NET.Services.Implementations
             });
         }
 
-        public async Task<ServiceResult> DeleteAssignmentAsync(Guid assignmentId)
+        public Task<ServiceResult> DeleteAssignmentAsync(Guid assignmentId) =>
+            LockedTransaction.RunAsync(
+                _context, _logger, EventLock.ToChangeJudgeAssignment(assignmentId), () => TryDeleteAssignmentAsync(assignmentId));
+
+        private async Task<ServiceResult> TryDeleteAssignmentAsync(Guid assignmentId)
         {
             var assignment = await _context.JudgeAssignments.FindAsync(assignmentId);
 

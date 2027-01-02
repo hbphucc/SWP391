@@ -10,8 +10,8 @@ const judge = (id: string) => ({ id, fullName: `Judge ${id}`, email: `${id}@test
 const staff = (userId: string, role: string, roundId: string) => ({
   id: `${role}-${userId}-${roundId}`, userId, fullName: `${role} ${userId}`, email: "round", roundId, roundName: roundId, role, isActive: true,
 });
-const assignment = (judgeId: string, teams: string[] | null) => ({
-  assignmentId: `a-${judgeId}`, isCategoryWide: teams === null,
+const assignment = (judgeId: string, teams: string[] | null, assignmentIds = [`a-${judgeId}`]) => ({
+  assignmentId: assignmentIds[0], assignmentIds, isCategoryWide: teams === null,
   judge: { judgeId, fullName: `Judge ${judgeId}`, email: "" },
   round: { roundId: "r1", roundName: "Round 1" },
   category: { categoryId: "c1", categoryName: "Web", teams: (teams ?? ["A", "B"]).map((id) => ({ teamId: id, teamName: `Team ${id}` })) },
@@ -27,6 +27,7 @@ const backend = (assignments: ReturnType<typeof assignment>[]) => ({
   roster: [staff("m1", "Mentor", "r1"), staff("j1", "Judge", "r1"), staff("j2", "Judge", "r1"), staff("j3", "Judge", "r1")],
   summary: [{ roundId: "r1", roundName: "Round 1", roundOrder: 1, teamsInRound: 2, activeJudgeCount: 1, activeMentorCount: 1 }],
   slow: undefined as Promise<void> | undefined,
+  refuse: undefined as Reply | undefined, // the answer to assigning a judge
   down: "", // the end of the address that does not work
 });
 
@@ -41,7 +42,7 @@ async function open(assignments = [assignment("j1", ["B"]), assignment("j2", nul
     "GET /admin/mentors/assignments": () => ({ body: now.mentorships }),
     "GET /admin/judge-assignments": () => ({ body: now.assignments }),
     "GET /admin/round-summary-reports/event/e1/round-summary": () => ({ body: now.summary }),
-    "POST /admin/judge-assignments": () => ({ body: { message: "Assigned." } }),
+    "POST /admin/judge-assignments": () => now.refuse ?? { body: { message: "Assigned." } },
     // As in the backend, leaving the roster ends what this person had in the round.
     ...Object.fromEntries(now.roster.map(({ id, userId }) => [`DELETE /admin/round-staff/${id}`, () => {
       now.roster = now.roster.filter((item) => item.id !== id);
@@ -356,4 +357,31 @@ test.each([
   await waitFor(() => expect(removeButtons("Round Staff Roster")[index]).toBeEnabled());
   await user.click(removeButtons("Round Staff Roster")[index]);
   await waitFor(() => expect(listed()).not.toBeInTheDocument());
+});
+
+test("assigning says which assignment was on the screen, and shows when that one is old", async () => {
+  const { user, assign } = await chooseJudge("j1", [assignment("j1", ["B"], ["a1"])]);
+  const lastSent = () => user.api.sent("POST /admin/judge-assignments").at(-1)?.body;
+  await user.click(screen.getByRole("checkbox", { name: "Team A" }));
+
+  // Meanwhile someone else has saved.
+  user.now.assignments = [assignment("j1", ["A"], ["a2"])];
+  user.now.refuse = { status: 409, body: { code: "AssignmentChanged", message: "Someone else has changed this." } };
+  await user.click(assign);
+  expect(await screen.findByText("Someone else has changed this.")).toBeInTheDocument();
+  expect(lastSent()).toMatchObject({ teamIds: ["B", "A"], expectedAssignmentIds: ["a1"] });
+
+  user.now.refuse = undefined;
+  await refresh(user);
+  expect(screen.getByRole("checkbox", { name: "Team B" })).not.toBeChecked();
+  await user.click(assign);
+  await waitFor(() => expect(lastSent()).toMatchObject({ teamIds: ["A"], expectedAssignmentIds: ["a2"] }));
+});
+
+test("assigning a judge who has nothing says so", async () => {
+  const { user, assign } = await chooseJudge("j3");
+  await user.click(wholeCategory());
+  await user.click(assign);
+  await waitFor(() => expect(user.api.sent("POST /admin/judge-assignments")).toHaveLength(1));
+  expect(user.api.sent("POST /admin/judge-assignments")[0].body).toMatchObject({ teamIds: [], expectedAssignmentIds: [] });
 });
