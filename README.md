@@ -51,7 +51,7 @@ All names and results are sample data.
 
 **On the live demo**
 
-The [live demo](https://swp-391-kappa.vercel.app) has three sample events: one finished, one being judged and one open for registration until late February 2027.
+The [live demo](https://swp-391-kappa.vercel.app) has three sample events, covering registration, judging and final rankings.
 
 - Without an account, scroll to **Featured Events** and select **View Details** on *Smart Campus Hackathon* to see its final standings.
 - Register as a student to use the dashboard at once, with no approval needed. In **Rankings**, choose *Smart Campus Hackathon* to see who won which prize, and why two teams were eliminated.
