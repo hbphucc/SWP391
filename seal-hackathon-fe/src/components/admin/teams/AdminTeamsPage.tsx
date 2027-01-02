@@ -1,11 +1,11 @@
 "use client";
-/* eslint-disable react-hooks/set-state-in-effect */
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Users, Search, CheckCircle, XCircle, Shield, Filter, RefreshCw, CalendarDays, UserCheck, GraduationCap } from "lucide-react";
 import { App } from "antd";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import styles from "./AdminTeamsPage.module.css";
 
 type AdminTeam = {
@@ -96,13 +96,9 @@ export default function AdminTeamsPage() {
     ]);
 
   // Reset the event selection if the chosen event disappears from the list.
-  useEffect(() => {
-    setSelectedEventId((current) => (events.some((event) => event.eventId === current) ? current : ""));
-  }, [events]);
+  if (selectedEventId && !events.some((event) => event.eventId === selectedEventId)) setSelectedEventId("");
 
-  useEffect(() => {
-    if (loadError) message.error(loadError instanceof Error ? loadError.message : "Could not load teams.");
-  }, [loadError, message]);
+  useErrorToast(loadError, "Could not load teams.");
 
   const handleUpdateStatus = async (teamId: string, action: "approve" | "reject") => {
     if (busyAction) return;

@@ -1,9 +1,9 @@
 "use client";
-import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ExternalLink, FileText, Send, Users, MessageSquare } from "lucide-react";
-import { App, Drawer, Empty, Spin } from "antd";
+import { Drawer, Empty, Spin } from "antd";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import TeamChatPanel from "@/components/team/TeamChatPanel";
 
 interface MentorTeamMember {
@@ -58,7 +58,6 @@ function getStatusBadgeClass(status: string) {
 }
 
 export default function MentorTeamDetailDrawer({ open, teamId, onClose }: MentorTeamDetailDrawerProps) {
-  const { message } = App.useApp();
   const {
     data: team = null,
     isLoading: loading,
@@ -69,9 +68,7 @@ export default function MentorTeamDetailDrawer({ open, teamId, onClose }: Mentor
     enabled: open && !!teamId,
   });
 
-  useEffect(() => {
-    if (error) message.error("Could not load team details.");
-  }, [error, message]);
+  useErrorToast(error, "Could not load team details.", { hideDetail: true });
 
   return (
     <Drawer

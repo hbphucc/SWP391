@@ -1,9 +1,10 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Send, Bell, List, RefreshCw, Users } from "lucide-react";
 import { App } from "antd";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 
 type BroadcastHistory = {
   broadcastId: string;
@@ -31,9 +32,7 @@ export default function AdminSystemNotifications() {
     queryFn: () => apiRequest<BroadcastHistory[]>("/notifications/broadcast-history"),
   });
 
-  useEffect(() => {
-    if (error) message.error(error instanceof Error ? error.message : "Failed to load broadcast history.");
-  }, [error, message]);
+  useErrorToast(error, "Failed to load broadcast history.");
 
   const sendBroadcast = async () => {
     setSending(true);

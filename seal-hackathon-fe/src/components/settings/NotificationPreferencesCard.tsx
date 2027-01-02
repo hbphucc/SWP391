@@ -1,9 +1,9 @@
 "use client";
-import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
 import { Bell } from "lucide-react";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import styles from "@/components/settings/SettingsPage.module.css";
 
 type NotificationPreferences = {
@@ -25,9 +25,7 @@ export default function NotificationPreferencesCard() {
     queryFn: () => apiRequest<NotificationPreferences>("/Auth/notification-preferences"),
   });
 
-  useEffect(() => {
-    if (error) message.error(error instanceof Error ? error.message : "Could not load notification preferences.");
-  }, [error, message]);
+  useErrorToast(error, "Could not load notification preferences.");
 
   // Optimistically flip the toggle, roll back on failure — same UX as before,
   // now with the cache as the single source of truth.

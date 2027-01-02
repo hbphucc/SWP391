@@ -1,10 +1,11 @@
 "use client";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { App } from "antd";
 import { BadgeCheck, CalendarDays, Clock, Eye, Search, Sparkles, Users } from "lucide-react";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import { useAuth } from "@/components/AuthProvider";
 import PageHeader from "@/components/workspace/PageHeader";
 import styles from "./DashboardEventsPage.module.css";
@@ -57,9 +58,7 @@ export default function UserEventsPage() {
     enabled: isMentorOrJudge,
   });
 
-  useEffect(() => {
-    if (error) message.error(error instanceof Error ? error.message : "Could not load events.");
-  }, [error, message]);
+  useErrorToast(error, "Could not load events.");
 
   const handleRegisterEvent = async (eventId: string, role: string) => {
     try {

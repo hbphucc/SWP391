@@ -1,9 +1,10 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Bell, CheckCircle } from "lucide-react";
 import { App, Pagination } from "antd";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import { useNotifications } from "@/lib/useNotifications";
 
 export default function UserNotificationsPage() {
@@ -14,9 +15,7 @@ export default function UserNotificationsPage() {
   const notifications = inbox?.items ?? [];
   const refreshNotifications = () => queryClient.invalidateQueries({ queryKey: ["notifications"] });
 
-  useEffect(() => {
-    if (error) message.error(error instanceof Error ? error.message : "Could not load notifications.");
-  }, [error, message]);
+  useErrorToast(error, "Could not load notifications.");
 
   const markAllRead = async () => {
     try {

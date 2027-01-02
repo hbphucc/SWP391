@@ -1,9 +1,9 @@
-/* eslint-disable react-hooks/set-state-in-effect */
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { useMemo, useState, useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams, useRouter, usePathname } from "next/navigation";
 import { App } from "antd";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import { toApiDate, toDateTimeLocal, validateDateChain } from "./eventFormHelpers";
 import {
   type EventDto,
@@ -65,16 +65,16 @@ export function useAdminEventsData() {
     queryFn: () => apiRequest<EventDto[]>("/Events"),
   });
 
-  useEffect(() => {
-    if (error) message.error(error instanceof Error ? error.message : "Could not load events.");
-  }, [error, message]);
+  useErrorToast(error, "Could not load events.");
 
   // Keep the selection valid once events load; don't clobber the URL-seeded id
-  // while the list is still empty (initial load / transient error).
-  useEffect(() => {
-    if (events.length === 0) return;
-    setSelectedEventId((cur) => (events.some((event) => event.eventId === cur) ? cur : events[0].eventId));
-  }, [events]);
+  // while the list is still empty (initial load / transient error). Checked once per
+  // list, so after a delete nothing is selected until the new list arrives.
+  const [checkedEvents, setCheckedEvents] = useState<EventDto[] | null>(null);
+  if (events.length > 0 && events !== checkedEvents) {
+    setCheckedEvents(events);
+    if (!events.some((event) => event.eventId === selectedEventId)) setSelectedEventId(events[0].eventId);
+  }
 
   const refreshEvents = useCallback(async () => {
     await refetchEvents();

@@ -1,9 +1,8 @@
 "use client";
-import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Trophy, Award, Star, Medal, Gift } from "lucide-react";
-import { App } from "antd";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 
 interface PrizeDto {
   prizeId: string;
@@ -24,15 +23,12 @@ function prizeIcon(rank: number) {
 }
 
 export default function PrizesView() {
-  const { message } = App.useApp();
   const { data: prizes = [], isLoading: loading, error } = useQuery({
     queryKey: ["prizes"],
     queryFn: () => apiRequest<PrizeDto[]>("/Prizes"),
   });
 
-  useEffect(() => {
-    if (error) message.error(error instanceof Error ? error.message : "Could not load prizes.");
-  }, [error, message]);
+  useErrorToast(error, "Could not load prizes.");
 
   return (
     <div style={{ maxWidth: 1100, height: "calc(100vh - 100px)", overflow: "hidden", display: "flex", flexDirection: "column" }}>

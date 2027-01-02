@@ -1,9 +1,10 @@
 "use client";
-import { useState, useEffect, useMemo } from "react";
+import { useState, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Users, FileEdit, MessageSquare, Clipboard, Send, Eye, Search, Filter } from "lucide-react";
 import { App, Modal, Input, Spin, Empty, Tag } from "antd";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import StatCardRow from "@/components/workspace/StatCardRow";
 import WorkspaceTabs, { WorkspaceTab } from "@/components/workspace/WorkspaceTabs";
 import MentorTeamDetailDrawer from "@/components/mentor/MentorTeamDetailDrawer";
@@ -52,9 +53,7 @@ export default function MentorWorkspacePage() {
     queryFn: () => apiRequest<MentorTeam[]>("/mentor/teams"),
   });
 
-  useEffect(() => {
-    if (error) message.error("Could not load assigned teams.");
-  }, [error, message]);
+  useErrorToast(error, "Could not load assigned teams.", { hideDetail: true });
 
   const stats = useMemo(
     () => [

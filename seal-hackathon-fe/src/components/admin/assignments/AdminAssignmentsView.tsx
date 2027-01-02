@@ -1,11 +1,11 @@
 "use client";
-/* eslint-disable react-hooks/set-state-in-effect */
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { UserCheck, Shield, RefreshCw, XCircle, Target, UserPlus } from "lucide-react";
 import { App } from "antd";
 import { apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import styles from "./AdminAssignmentsView.module.css";
 
 type MentorAssignment = {
@@ -73,6 +73,8 @@ type RoundStaffAssignment = {
   isActive: boolean;
 };
 
+const offered = (id: string, ids: string[]) => (ids.includes(id) ? id : "");
+
 /**
  * Scoped to a single event — `eventId` is the outer Events workspace's current
  * selection, not a local default. All three tabs (Mentor / Judge / Summary)
@@ -87,21 +89,26 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
 
   const [selectedRoundId, setSelectedRoundId] = useState("");
   const [selectedCategoryId, setSelectedCategoryId] = useState("");
-  const [selectedJudgeId, setSelectedJudgeId] = useState("");
+  const [chosenJudgeId, setChosenJudgeId] = useState("");
   // Empty array = category-wide (assign judge to all teams in category).
   // Non-empty = specific per-team assignments.
   const [selectedTeamIds, setSelectedTeamIds] = useState<string[]>([]);
-  const [selectedMentorId, setSelectedMentorId] = useState("");
+  const [chosenMentorId, setChosenMentorId] = useState("");
   // Mentoring is scoped to a round now, and the organiser picks the round first.
   // Kept separate from selectedRoundId so switching tabs does not move the other
   // tab's selection out from under them.
   const [selectedMentorRoundId, setSelectedMentorRoundId] = useState("");
   // Whether this assignment names one team or covers a whole track.
   const [mentorTarget, setMentorTarget] = useState<"team" | "track">("team");
-  const [selectedMentorTeamId, setSelectedMentorTeamId] = useState("");
-  const [selectedMentorCategoryId, setSelectedMentorCategoryId] = useState("");
+  const [chosenMentorTeamId, setChosenMentorTeamId] = useState("");
+  // The teams offered belong to the round, so a new round starts without one.
+  const selectMentorRound = (roundId: string) => {
+    setSelectedMentorRoundId(roundId);
+    setChosenMentorTeamId("");
+  };
+  const [chosenMentorCategoryId, setChosenMentorCategoryId] = useState("");
   const [selectedRosterRoundId, setSelectedRosterRoundId] = useState("");
-  const [selectedRosterUserId, setSelectedRosterUserId] = useState("");
+  const [chosenRosterUserId, setChosenRosterUserId] = useState("");
   const [selectedRosterRole, setSelectedRosterRole] = useState<"Mentor" | "Judge">("Mentor");
 
   // Each tab's data is a role/tab-gated query. `judge-assignments` is additionally
@@ -196,6 +203,14 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
     }
     return list;
   }, [categories, selectedMentorRoundId]);
+
+  // A choice counts only while its list still offers it. Otherwise the picker would look
+  // empty after a change of round, and the button would send someone who is not on it.
+  const selectedJudgeId = offered(chosenJudgeId, judgeRoster.map((judge) => judge.userId));
+  const selectedMentorId = offered(chosenMentorId, mentorRoster.map((mentor) => mentor.userId));
+  const selectedMentorTeamId = offered(chosenMentorTeamId, mentorRoundTeams.map((team) => team.teamId));
+  const selectedMentorCategoryId = offered(chosenMentorCategoryId, categories.map((category) => category.categoryId));
+  const selectedRosterUserId = offered(chosenRosterUserId, rosterCandidates.map((staff) => staff.id));
   const judgeAssignments = useMemo(() => judgeAssignmentsQuery.data ?? [], [judgeAssignmentsQuery.data]);
   const loading =
     activeTab === "mentor"
@@ -204,25 +219,12 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
         ? roundSummaryQuery.isFetching
         : judgeAssignmentsQuery.isFetching || judgesQuery.isFetching || roundStaffQuery.isFetching;
 
-  useEffect(() => {
-    if (mentorAssignmentsQuery.error) message.error(mentorAssignmentsQuery.error instanceof Error ? mentorAssignmentsQuery.error.message : "Could not load mentor assignments.");
-  }, [mentorAssignmentsQuery.error, message]);
-  useEffect(() => {
-    if (roundSummaryQuery.error) message.error(roundSummaryQuery.error instanceof Error ? roundSummaryQuery.error.message : "Could not load round summary.");
-  }, [roundSummaryQuery.error, message]);
-  useEffect(() => {
-    if (judgeAssignmentsQuery.error) message.error(judgeAssignmentsQuery.error instanceof Error ? judgeAssignmentsQuery.error.message : "Could not load judge assignments.");
-  }, [judgeAssignmentsQuery.error, message]);
-  useEffect(() => {
-    if (judgesQuery.error) message.error(judgesQuery.error instanceof Error ? judgesQuery.error.message : "Could not load judges.");
-  }, [judgesQuery.error, message]);
-  useEffect(() => {
-    if (roundStaffQuery.error) message.error(roundStaffQuery.error instanceof Error ? roundStaffQuery.error.message : "Could not load the round roster.");
-  }, [roundStaffQuery.error, message]);
-  useEffect(() => {
-    const e = roundsQuery.error ?? categoriesQuery.error;
-    if (e) message.error(e instanceof Error ? e.message : "Could not load rounds/categories.");
-  }, [roundsQuery.error, categoriesQuery.error, message]);
+  useErrorToast(mentorAssignmentsQuery.error, "Could not load mentor assignments.");
+  useErrorToast(roundSummaryQuery.error, "Could not load round summary.");
+  useErrorToast(judgeAssignmentsQuery.error, "Could not load judge assignments.");
+  useErrorToast(judgesQuery.error, "Could not load judges.");
+  useErrorToast(roundStaffQuery.error, "Could not load the round roster.");
+  useErrorToast(roundsQuery.error ?? categoriesQuery.error, "Could not load rounds/categories.");
 
   const currentCategoryTeams = useMemo<CategoryTeam[]>(() => {
     if (!selectedCategoryId) return [];
@@ -232,49 +234,32 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
 
   // On rounds/categories (re)load — i.e. when the event changes — snap the round
   // and category selection to the first of each, mirroring the old behavior.
-  useEffect(() => {
-    setSelectedRoundId(rounds[0]?.roundId || "");
-    setSelectedMentorRoundId(rounds[0]?.roundId || "");
-    setSelectedRosterRoundId(rounds[0]?.roundId || "");
+  const [seededFrom, setSeededFrom] = useState<{ rounds?: RoundDto[]; categories?: CategoryDto[] }>({});
+  if (roundsQuery.data !== seededFrom.rounds || categoriesQuery.data !== seededFrom.categories) {
+    setSeededFrom({ rounds: roundsQuery.data, categories: categoriesQuery.data });
+    const firstRoundId = rounds[0]?.roundId || "";
+    setSelectedRoundId(firstRoundId);
+    setSelectedRosterRoundId(firstRoundId);
+    if (firstRoundId !== selectedMentorRoundId) selectMentorRound(firstRoundId);
     setSelectedCategoryId(categories[0]?.categoryId || "");
-  }, [rounds, categories]);
+  }
 
-  useEffect(() => {
-    setSelectedMentorTeamId("");
-  }, [selectedMentorRoundId]);
-
-  // Synchronize Judge and Team selection with existing assignments when round, category, or judge changes
-  useEffect(() => {
-    if (activeTab !== "judge" || !selectedRoundId || !selectedCategoryId) {
-      return;
+  // Show the teams this judge already has for the round and category, or none (the whole
+  // category). The judge stays selected, so one without an assignment can still be picked.
+  const teamsSource = [activeTab, selectedRoundId, selectedCategoryId, selectedJudgeId, judgeAssignmentsQuery.data];
+  const [teamsSeededFrom, setTeamsSeededFrom] = useState<unknown[]>([]);
+  if (teamsSource.some((value, index) => value !== teamsSeededFrom[index])) {
+    setTeamsSeededFrom(teamsSource);
+    if (activeTab === "judge" && selectedRoundId && selectedCategoryId) {
+      const assignment = judgeAssignments.find(
+        (a) =>
+          a.round.roundId === selectedRoundId &&
+          a.category.categoryId === selectedCategoryId &&
+          a.judge.judgeId === selectedJudgeId,
+      );
+      setSelectedTeamIds(assignment?.isCategoryWide ? [] : (assignment?.category.teams?.map((t) => t.teamId) ?? []));
     }
-
-    // 1. Search for an assignment specifically for the currently selected judge, round, and category
-    const specificAssignment = judgeAssignments.find(
-      (a) =>
-        a.round.roundId === selectedRoundId &&
-        a.category.categoryId === selectedCategoryId &&
-        a.judge.judgeId === selectedJudgeId
-    );
-
-    if (specificAssignment) {
-      const timer = setTimeout(() => {
-        if (specificAssignment.isCategoryWide) {
-          setSelectedTeamIds([]);
-        } else {
-          setSelectedTeamIds(specificAssignment.category.teams?.map((t) => t.teamId) ?? []);
-        }
-      }, 0);
-      return () => clearTimeout(timer);
-    }
-
-    // 2. If no assignment for this specific judge, reset team selection so admin can choose teams or assign category-wide.
-    // Do NOT override selectedJudgeId back to another judge, as that breaks selecting unassigned judges from the dropdown.
-    const timer = setTimeout(() => {
-      setSelectedTeamIds([]);
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [selectedRoundId, selectedCategoryId, selectedJudgeId, judgeAssignments, activeTab]);
+  }
 
   // The judge-assignments query is keyed by selectedRoundId, so it refetches
   // automatically when the round filter changes — no separate effect needed.
@@ -303,7 +288,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
         }),
       });
       message.success(result.message);
-      setSelectedRosterUserId("");
+      setChosenRosterUserId("");
       await queryClient.invalidateQueries({ queryKey: ["round-staff", eventId] });
     } catch (err) {
       message.error(err instanceof Error ? err.message : "Could not add staff to this round.");
@@ -376,8 +361,8 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
       // The track endpoint reports how many teams it covered; the team one has
       // nothing to add, so fall back to a plain confirmation.
       message.success(res?.message ?? "Mentor assigned.");
-      if (toTrack) setSelectedMentorCategoryId("");
-      else setSelectedMentorTeamId("");
+      if (toTrack) setChosenMentorCategoryId("");
+      else setChosenMentorTeamId("");
       await queryClient.invalidateQueries({ queryKey: ["mentor-assignments", eventId] });
     } catch (err) {
       message.error(err instanceof Error ? err.message : "Could not assign mentor.");
@@ -493,7 +478,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
             </div>
             <div className="form-group">
               <label className="form-label">Staff member</label>
-              <select className="form-select" value={selectedRosterUserId} onChange={(e) => setSelectedRosterUserId(e.target.value)}>
+              <select className="form-select" value={selectedRosterUserId} onChange={(e) => setChosenRosterUserId(e.target.value)}>
                 <option value="">Select a registered staff member...</option>
                 {rosterCandidates.map((staff) => <option key={staff.id} value={staff.id}>{staff.fullName} ({staff.email})</option>)}
               </select>
@@ -582,14 +567,14 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
               <div className={styles.formColumn}>
                 <div className="form-group">
                   <label className="form-label">Round</label>
-                  <select className="form-select" value={selectedMentorRoundId} onChange={(e) => setSelectedMentorRoundId(e.target.value)}>
+                  <select className="form-select" value={selectedMentorRoundId} onChange={(e) => selectMentorRound(e.target.value)}>
                     <option value="">Select a round...</option>
                     {rounds.map((r) => (<option key={r.roundId} value={r.roundId}>{r.roundName}</option>))}
                   </select>
                 </div>
                 <div className="form-group">
                   <label className="form-label">Mentor</label>
-                  <select className="form-select" value={selectedMentorId} onChange={(e) => setSelectedMentorId(e.target.value)}>
+                  <select className="form-select" value={selectedMentorId} onChange={(e) => setChosenMentorId(e.target.value)}>
                     <option value="">Select a mentor...</option>
                     {mentorRoster.map((mentor) => (<option key={mentor.id} value={mentor.userId}>{mentor.fullName} ({mentor.email})</option>))}
                   </select>
@@ -621,7 +606,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                 {mentorTarget === "team" ? (
                   <div className="form-group">
                     <label className="form-label">Team</label>
-                    <select className="form-select" value={selectedMentorTeamId} onChange={(e) => setSelectedMentorTeamId(e.target.value)}>
+                    <select className="form-select" value={selectedMentorTeamId} onChange={(e) => setChosenMentorTeamId(e.target.value)}>
                       <option value="">Select a team...</option>
                       {mentorRoundTeams.map((t) => (<option key={t.teamId} value={t.teamId}>{t.teamName} ({t.categoryName})</option>))}
                     </select>
@@ -629,7 +614,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                 ) : (
                   <div className="form-group">
                     <label className="form-label">Track</label>
-                    <select className="form-select" value={selectedMentorCategoryId} onChange={(e) => setSelectedMentorCategoryId(e.target.value)}>
+                    <select className="form-select" value={selectedMentorCategoryId} onChange={(e) => setChosenMentorCategoryId(e.target.value)}>
                       <option value="">Select a track...</option>
                       {categories.map((c) => (<option key={c.categoryId} value={c.categoryId}>{c.categoryName}</option>))}
                     </select>
@@ -706,7 +691,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                 </div>
                 <div className="form-group">
                   <label className="form-label">Judge</label>
-                  <select className="form-select" value={selectedJudgeId} onChange={(e) => setSelectedJudgeId(e.target.value)}>
+                  <select className="form-select" value={selectedJudgeId} onChange={(e) => setChosenJudgeId(e.target.value)}>
                     <option value="">Select a judge...</option>
                     {judgeRoster.map((judge) => (<option key={judge.id} value={judge.userId}>{judge.fullName} ({judge.email})</option>))}
                   </select>

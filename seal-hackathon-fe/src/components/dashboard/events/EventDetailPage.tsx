@@ -1,12 +1,11 @@
 "use client";
-/* eslint-disable @next/next/no-img-element */
-import { use, useState, useEffect, type CSSProperties } from "react";
+import { use, useState, type CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, Users, Target, Clock, Trophy, Zap } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
-import { App } from "antd";
 import { apiRequest, fetchCurrentUser } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import { selectTeam, useMyTeams } from "@/components/team/useMyTeams";
 import { isRouteDeniedForRoles } from "@/components/shell/routePolicies";
 import styles from "./EventDetailPage.module.css";
@@ -57,7 +56,6 @@ function formatDate(value?: string | null) {
 
 export default function EventDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
-  const { message } = App.useApp();
   const [tab, setTab] = useState("overview");
 
   const { data: currentUser = null } = useQuery({
@@ -80,9 +78,7 @@ export default function EventDetailPage({ params }: { params: Promise<{ id: stri
     queryFn: () => apiRequest<EventDetailDto>(`/Events/${id}`),
   });
 
-  useEffect(() => {
-    if (error) message.error(error instanceof Error ? error.message : "Could not load event.");
-  }, [error, message]);
+  useErrorToast(error, "Could not load event.");
 
   if (loading) {
     return <div className="empty-state"><Clock size={48} className="empty-icon" /><div className="empty-title">Loading event…</div></div>;

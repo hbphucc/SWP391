@@ -1,12 +1,12 @@
 "use client";
-/* eslint-disable react-hooks/set-state-in-effect */
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Clock, MessageSquare, Lock, CheckCircle, ChevronLeft, Send, AlertCircle } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { App } from "antd";
 import { ApiError, apiRequest } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import { ratioColor, scoreColor } from "@/lib/scoreColor";
 import styles from "./ScoreSubmissionForm.module.css";
 
@@ -57,7 +57,7 @@ export default function ScoreSubmissionForm({ submissionId, backHref, readOnly =
   const [changed, setChanged] = useState(false);
   const [draftSaved, setDraftSaved] = useState(false);
   // Comments take long to write, so a reload keeps them. The marks have to be given again.
-  const typedComments = useRef<Record<string, string>>({});
+  const [typedComments, setTypedComments] = useState<Record<string, string>>({});
 
   const isLocked = locked || readOnly;
 
@@ -66,28 +66,27 @@ export default function ScoreSubmissionForm({ submissionId, backHref, readOnly =
     queryFn: () => apiRequest<EvaluationData>(`/judge/scores/evaluation/${submissionId}`),
   });
 
-  useEffect(() => {
-    if (error) message.error(error instanceof Error ? error.message : "Failed to load evaluation data.");
-  }, [error, message]);
+  useErrorToast(error, "Failed to load evaluation data.");
 
   // Seed the editable rubric (scores/comments/locked) from the loaded evaluation.
   // Runs when the evaluation data changes (load/refetch), not on every keystroke.
-  useEffect(() => {
-    if (!data) return;
+  const [seededFrom, setSeededFrom] = useState<EvaluationData | null>(null);
+  if (data && data !== seededFrom) {
+    setSeededFrom(data);
     setLocked(data.isLocked);
     const initScores: Record<string, number> = {};
     const initComments: Record<string, string> = {};
     data.criteria.forEach((c) => {
       initScores[c.criteriaId] = c.scoreValue ?? 0;
-      initComments[c.criteriaId] = typedComments.current[c.criteriaId] || (c.comment ?? "");
+      initComments[c.criteriaId] = typedComments[c.criteriaId] || (c.comment ?? "");
     });
-    typedComments.current = {};
+    setTypedComments({});
     setScores(initScores);
     setComments(initComments);
-  }, [data]);
+  }
 
   const reload = async () => {
-    typedComments.current = comments;
+    setTypedComments(comments);
     const { isSuccess } = await refetch();
     if (!isSuccess) return;
     setChanged(false);

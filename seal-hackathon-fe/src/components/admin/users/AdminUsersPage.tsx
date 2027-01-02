@@ -1,9 +1,10 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Users, UserPlus, CheckCircle, XCircle, Mail, Shield, Building2 } from "lucide-react";
 import { App, Table, Tag, Button, Modal, Form, Input, Select } from "antd";
 import { apiRequest, fetchCurrentUser, type Paged } from "@/lib/api";
+import { useErrorToast } from "@/lib/useErrorToast";
 import { useDebounced } from "@/lib/useDebounced";
 
 interface UserItem {
@@ -149,12 +150,8 @@ export default function UsersPage() {
 
   const loading = usersFetching || roleRequestsFetching;
 
-  useEffect(() => {
-    if (usersError) message.error(usersError instanceof Error ? usersError.message : "Could not load users.");
-  }, [usersError, message]);
-  useEffect(() => {
-    if (roleRequestsError) message.error(roleRequestsError instanceof Error ? roleRequestsError.message : "Could not load role requests.");
-  }, [roleRequestsError, message]);
+  useErrorToast(usersError, "Could not load users.");
+  useErrorToast(roleRequestsError, "Could not load role requests.");
 
   const handleRoleRequest = async (userId: string, approve: boolean, requestedRole: string) => {
     const actionKey = `${approve ? "approve" : "reject"}-role-${userId}`;
