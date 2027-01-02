@@ -4,15 +4,23 @@ Three things answer three questions.
 
 | Question | Where to look |
 |---|---|
-| Is the site working? | [Uptime](../.github/workflows/uptime.yml) checks it every ten minutes and opens an issue when it is not |
+| Is the site working? | [Uptime](../.github/workflows/uptime.yml) checks it and opens an issue when it is down |
 | What is slow or failing? | The dashboard, drawn by Grafana from the backend's `/metrics` |
 | What happened to this one request? | The backend's log. Search for the reference in the error message |
 
 ## Is it working
 
-GitHub opens the home page and the backend's `/health`, which also asks the database. When one does not answer in full three times in a row, an issue called "The site is not working" says which one and why, and GitHub emails whoever watches the repository. The issue closes when both answer again, so one outage is one issue.
+GitHub opens the home page and the backend's `/health`, which also asks the database. Each gets three tries.
 
-The free hosting plan puts the backend to sleep after a quiet while. The host may then ask for a real browser before it wakes it, and the site shows no events until somebody opens the backend's address. The issue says so when that is the reason. Checking every ten minutes may also keep it awake, but GitHub does not promise to start on time.
+| The address | Means | What happens |
+|---|---|---|
+| Answers 200, and `/health` says it is healthy | Works | The open issue is closed, if there is one |
+| Answers another error, or does not answer in full | Down | An issue called "The site is not working" says which one and why, and GitHub emails whoever watches the repository. One outage is one issue |
+| Answers 429, asks for a browser, or `/health` answers 200 without its report | Not verified | The run shows a warning. No issue is opened or closed |
+
+"Not verified" is not "works". The free hosting plan puts the backend to sleep after a quiet while, and the host may turn the check away instead of waking it. As long as that lasts, nobody knows whether the backend works. To find out, open its address in a browser. The run's log has the headers that show who answered.
+
+The check is set to run every ten minutes, but GitHub does not promise that, and the runs are often hours apart.
 
 GitHub turns scheduled checks off when a repository has had no activity for 60 days.
 

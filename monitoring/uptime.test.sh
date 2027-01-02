@@ -12,6 +12,9 @@ ANSWERS = {
     "/early-hints": HEAD + "103 Early Hints\r\n\r\n" + HEAD + "200 OK\r\nContent-Length: 2\r\n\r\nok",
     "/broken": HEAD + "500 Error\r\nContent-Length: 0\r\n\r\n",
     "/asleep": HEAD + "429 Too Many Requests\r\nCf-Mitigated: challenge\r\nContent-Length: 0\r\n\r\n",
+    "/limited": HEAD + "429 Too Many Requests\r\nContent-Length: 0\r\n\r\n",
+    "/health": HEAD + "200 OK\r\nContent-Length: 20\r\n\r\n" + '{"status":"Healthy"}',
+    "/starting/health": HEAD + "200 OK\r\nContent-Length: 8\r\n\r\nStarting",
     "/hangs": HEAD + "200 OK\r\nContent-Length: 9\r\n\r\nhalf",
     "/cut-short": HEAD + "200 OK\r\nContent-Length: 9\r\n\r\nhalf",
 }
@@ -61,7 +64,17 @@ expect "/recovers-too /breaks" "" "Everything answers."
 expect /broken "" $'/broken answered 500.\n[create issue]'
 expect "/works /broken" 7 "/broken answered 500."
 expect "/broken /hangs" 7 $'/broken answered 500.\n/hangs did not answer in full (curl error 28).'
-expect /asleep "" $'/asleep is asleep, and the host asks for a browser before it wakes it. Open the address once.\n[create issue]'
+# Turned away by the host: nobody knows, so no issue is opened and none is closed.
+warning="::warning title=Not verified::"
+asleep="$warning/asleep was not reached, because the host asks for a browser first."
+limited="$warning/limited answered 429, so the host may have turned the check away."
+for open in "" 7; do
+  expect /asleep "$open" "$asleep"
+  expect "/works /limited" "$open" "$limited"
+  expect /starting/health "$open" "$warning/starting/health answered 200 without its health report."
+done
+expect "/limited /broken" "" "$limited"$'\n/broken answered 500.\n[create issue]'
+expect /health 7 $'Everything answers.\n[close issue]'
 expect /hangs 7 "/hangs did not answer in full (curl error 28)."
 expect /cut-short 7 "/cut-short did not answer in full (curl error 18)."
 exit $failed
