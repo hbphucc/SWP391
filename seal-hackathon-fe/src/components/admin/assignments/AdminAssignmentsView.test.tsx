@@ -23,6 +23,8 @@ const backend = (assignments: ReturnType<typeof assignment>[]) => ({
   rounds: [{ roundId: "r1", roundName: "Round 1" }, { roundId: "r2", roundName: "Round 2" }],
   categories: [web(team("A", "r1"), team("B", "r1"), team("C", "r2"))],
   assignments,
+  mentorships: [{ id: "ma1", mentorUserId: "m1", mentorName: "Mentor m1", mentorEmail: "", teamId: "A", teamName: "Team A", isActive: true }],
+  roster: [staff("m1", "Mentor", "r1"), staff("j1", "Judge", "r1"), staff("j2", "Judge", "r1"), staff("j3", "Judge", "r1")],
   summary: [{ roundId: "r1", roundName: "Round 1", roundOrder: 1, teamsInRound: 2, activeJudgeCount: 1, activeMentorCount: 1 }],
   slow: undefined as Promise<void> | undefined,
   down: "", // the end of the address that does not work
@@ -35,13 +37,18 @@ async function open(assignments = [assignment("j1", ["B"]), assignment("j2", nul
     "GET /events/e1/categories": async () => { await now.slow; return { body: now.categories }; },
     "GET /admin/events/e1/registered-mentors": () => ({ body: [] }),
     "GET /admin/events/e1/registered-judges": () => ({ body: [judge("j1"), judge("j2"), judge("j3")] }),
-    "GET /admin/round-staff": () => ({
-      body: [staff("m1", "Mentor", "r1"), staff("j1", "Judge", "r1"), staff("j2", "Judge", "r1"), staff("j3", "Judge", "r1")],
-    }),
-    "GET /admin/mentors/assignments": () => ({ body: [] }),
+    "GET /admin/round-staff": () => ({ body: now.roster }),
+    "GET /admin/mentors/assignments": () => ({ body: now.mentorships }),
     "GET /admin/judge-assignments": () => ({ body: now.assignments }),
     "GET /admin/round-summary-reports/event/e1/round-summary": () => ({ body: now.summary }),
     "POST /admin/judge-assignments": () => ({ body: { message: "Assigned." } }),
+    // As in the backend, leaving the roster ends what this person had in the round.
+    ...Object.fromEntries(now.roster.map(({ id, userId }) => [`DELETE /admin/round-staff/${id}`, () => {
+      now.roster = now.roster.filter((item) => item.id !== id);
+      now.assignments = now.assignments.filter((item) => item.judge.judgeId !== userId);
+      now.mentorships = now.mentorships.filter((item) => item.mentorUserId !== userId);
+      return { body: { message: "Removed." } };
+    }])),
   };
   const api = fakeApi(Object.fromEntries(Object.entries(routes).map(([route, answer]) => [route, () =>
     now.down && route.endsWith(now.down) ? { status: 503, body: { message: "Unavailable" } } : answer()])));
@@ -313,4 +320,40 @@ test("the summary counts a judge who was assigned a moment ago", async () => {
   user.now.summary = [{ ...user.now.summary[0], activeJudgeCount: 5 }];
   await user.click(screen.getByRole("button", { name: "Round Summary" }));
   expect(await screen.findByRole("cell", { name: "5" })).toBeInTheDocument();
+});
+
+/** The buttons of one list, such as "Round Staff Roster". */
+const removeButtons = (list: string) =>
+  within(screen.getByText(list).closest<HTMLElement>(".glass-card")!).getAllByRole("button", { name: "Remove" });
+
+test.each([
+  ["Mentor Assignments", "Active Mentor Assignments", "GET /admin/mentors/assignments"],
+  ["Judge Assignments", "Active Judge Assignments", "GET /admin/judge-assignments"],
+])("under %s nobody can be removed after a refresh that failed", async (tab, list, address) => {
+  const user = await open();
+  await user.click(screen.getByRole("button", { name: tab }));
+  const buttons = () => [...removeButtons("Round Staff Roster"), ...removeButtons(list)];
+  await waitFor(() => buttons().forEach((button) => expect(button).toBeEnabled()));
+
+  user.now.down = address;
+  await refresh(user);
+  buttons().forEach((button) => expect(button).toBeDisabled());
+
+  user.now.down = "";
+  await refresh(user);
+  buttons().forEach((button) => expect(button).toBeEnabled());
+});
+
+test.each([
+  ["Judge Assignments", "Active Judge Assignments", "Judge j1", 1],
+  ["Mentor Assignments", "Active Mentor Assignments", "Mentor m1", 0],
+])("under %s, taking someone off the roster takes their assignments off the list", async (tab, list, name, index) => {
+  const user = await open();
+  await user.click(screen.getByRole("button", { name: tab }));
+  const listed = () => within(screen.getByText(list).closest<HTMLElement>(".glass-card")!).queryByText(name);
+  await waitFor(() => expect(listed()).toBeInTheDocument());
+
+  await waitFor(() => expect(removeButtons("Round Staff Roster")[index]).toBeEnabled());
+  await user.click(removeButtons("Round Staff Roster")[index]);
+  await waitFor(() => expect(listed()).not.toBeInTheDocument());
 });

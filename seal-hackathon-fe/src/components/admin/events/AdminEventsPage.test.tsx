@@ -38,8 +38,9 @@ test.each([
 });
 
 /** An event with two rounds, whose team B is in the first until `action` moves it to the second. */
-async function afterTeamMoves(action: string, button: RegExp) {
+async function afterTeamMoves(action: string, button: RegExp, firstAnswer?: Promise<void>) {
   let moved = false;
+  let asked = 0;
   const rounds = ["Qualifier", "Final"].map((roundName, index) => ({
     roundId: `r${index + 1}`, roundName, roundOrder: index + 1, submissionDeadline: "2026-01-02T10:00:00Z",
     maxTeamsAdvancing: 1, passThreshold: 50, isCompleted: false, hasSubmissions: false, criteria: [],
@@ -52,12 +53,14 @@ async function afterTeamMoves(action: string, button: RegExp) {
   const api = fakeApi({
     "GET /Events": { body: [event] },
     "GET /events/e1/rounds": { body: rounds },
-    "GET /events/e1/categories": () => ({
-      body: [{ categoryId: "c1", categoryName: "Web", teams: [
+    "GET /events/e1/categories": async () => {
+      const teams = [
         { teamId: "A", teamName: "Team A", currentRoundId: "r1" },
         { teamId: "B", teamName: "Team B", currentRoundId: moved ? "r2" : "r1" },
-      ] }],
-    }),
+      ];
+      if (asked++ === 0) await firstAnswer; // what it says was true when it was asked
+      return { body: [{ categoryId: "c1", categoryName: "Web", teams }] };
+    },
     "GET /admin/events/e1/registered-mentors": { body: [] },
     "GET /admin/events/e1/registered-judges": { body: [] },
     "GET /admin/round-staff": { body: [] },
@@ -68,7 +71,8 @@ async function afterTeamMoves(action: string, button: RegExp) {
   renderPage(<AdminEventsPage />, new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } }));
   const user = userEvent.setup();
   await user.click(await screen.findByRole("tab", { name: "Assignments" }));
-  await screen.findByRole("option", { name: /Team B/ });
+  if (firstAnswer) await waitFor(() => expect(asked).toBe(1));
+  else await screen.findByRole("option", { name: /Team B/ });
 
   await user.click(screen.getByRole("tab", { name: "Rounds" }));
   await user.click(screen.getAllByRole("button", { name: button })[0]);
@@ -87,4 +91,15 @@ test.each([
   await afterTeamMoves(action, button);
   await waitFor(() => expect(screen.queryByRole("option", { name: /Team B/ })).not.toBeInTheDocument());
   expect(screen.getByRole("option", { name: /Team A/ })).toBeInTheDocument();
+});
+
+test("an answer from before a round was closed does not bring the old teams back", async () => {
+  let arrive = () => {};
+  const late = new Promise<void>((resolve) => { arrive = resolve; });
+  await afterTeamMoves("POST /admin/rounds/r1/advance", /End Round/, late);
+  await new Promise((resolve) => setTimeout(resolve, 50)); // everything else has answered
+  arrive();
+  expect(await screen.findByRole("option", { name: /Team A/ })).toBeInTheDocument();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(screen.queryByRole("option", { name: /Team B/ })).not.toBeInTheDocument();
 });

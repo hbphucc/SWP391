@@ -13,6 +13,7 @@ import {
 } from "./adminEventsTypes";
 import { useEventModals } from "./useEventModals";
 import { useCreateEventForm } from "./useCreateEventForm";
+import { refreshEventTabs } from "./refreshEventTabs";
 
 // Re-exported so the view components that import these from here keep working.
 export type { EventDto, RoundDto, TrackOption } from "./adminEventsTypes";
@@ -77,13 +78,9 @@ export function useAdminEventsData() {
     if (!events.some((event) => event.eventId === selectedEventId)) setSelectedEventId(events[0].eventId);
   }
 
-  // The tabs below stay mounted while hidden, so going back to one does not load it again. What
-  // they keep under [name, eventId] is refreshed here, because closing a round moves the teams.
+  // With the tabs below, because closing a round moves the teams they show.
   const refreshEvents = useCallback(async () => {
-    await Promise.all([
-      refetchEvents(),
-      queryClient.invalidateQueries({ predicate: (query) => query.queryKey[1] === selectedEventId }),
-    ]);
+    await Promise.all([refetchEvents(), refreshEventTabs(queryClient, selectedEventId)]);
   }, [refetchEvents, queryClient, selectedEventId]);
 
   const selectedEvent = useMemo(

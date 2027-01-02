@@ -6,6 +6,7 @@ import { UserCheck, Shield, RefreshCw, XCircle, Target, UserPlus } from "lucide-
 import { Alert, App } from "antd";
 import { apiRequest } from "@/lib/api";
 import { useErrorToast } from "@/lib/useErrorToast";
+import { refreshEventTabs } from "../events/refreshEventTabs";
 import styles from "./AdminAssignmentsView.module.css";
 
 type MentorAssignment = {
@@ -314,12 +315,12 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
   };
 
   const handleRemoveFromRoster = async (assignment: RoundStaffAssignment) => {
-    if (busyAction) return;
+    if (busyAction || isOutdated) return;
     setBusyAction(`remove-roster-${assignment.id}`);
     try {
       await apiRequest(`/admin/round-staff/${assignment.id}`, { method: "DELETE" });
       message.success("Staff member removed from the round roster.");
-      await queryClient.invalidateQueries({ queryKey: ["round-staff", eventId] });
+      await refreshEventTabs(queryClient, eventId); // their assignments in this round went with them
     } catch (err) {
       message.error(err instanceof Error ? err.message : "Could not remove staff from this round.");
     } finally {
@@ -328,6 +329,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
   };
 
   const handleDeactivateMentor = (assignment: MentorAssignment) => {
+    if (busyAction || isOutdated) return;
     modal.confirm({
       title: `Remove ${assignment.mentorName} from ${assignment.teamName}?`,
       okText: "Remove",
@@ -429,6 +431,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
   };
 
   const handleRemoveJudgeAssignment = (assignment: JudgeAssignmentDto) => {
+    if (busyAction || isOutdated) return;
     modal.confirm({
       title: `Remove ${assignment.judge.fullName} from ${assignment.category.categoryName} / ${assignment.round.roundName}?`,
       content: "All team assignments under this judge/round/category will be removed.",
@@ -528,7 +531,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                   <div className={styles.rowName}>{staff.fullName}</div>
                   <div className={styles.rowMeta}>{staff.roundName} · {staff.role}</div>
                 </div>
-                <button className="btn btn-ghost btn-sm" onClick={() => void handleRemoveFromRoster(staff)} disabled={busyAction !== null}>
+                <button className="btn btn-ghost btn-sm" onClick={() => void handleRemoveFromRoster(staff)} disabled={isOutdated || busyAction !== null}>
                   {busyAction === `remove-roster-${staff.id}` ? <span className="spinner" /> : <><XCircle size={14} /> Remove</>}
                 </button>
               </div>
@@ -684,7 +687,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                         </div>
                       </div>
                       {a.isActive && (
-                        <button className="btn btn-ghost btn-sm" onClick={() => handleDeactivateMentor(a)} disabled={busyAction !== null}>
+                        <button className="btn btn-ghost btn-sm" onClick={() => handleDeactivateMentor(a)} disabled={isOutdated || busyAction !== null}>
                           {busyAction === `remove-${a.id}` ? <span className="spinner" /> : <><XCircle size={14} /> Remove</>}
                         </button>
                       )}
@@ -817,7 +820,7 @@ export default function AdminAssignmentsView({ eventId }: { eventId: string }) {
                             <strong>Teams:</strong> {managedTeams}
                           </div>
                         </div>
-                        <button className="btn btn-ghost btn-sm" onClick={() => handleRemoveJudgeAssignment(a)} disabled={busyAction !== null}>
+                        <button className="btn btn-ghost btn-sm" onClick={() => handleRemoveJudgeAssignment(a)} disabled={isOutdated || busyAction !== null}>
                           {busyAction === `remove-${a.assignmentId}` ? <span className="spinner" /> : <><XCircle size={14} /> Remove</>}
                         </button>
                       </div>
